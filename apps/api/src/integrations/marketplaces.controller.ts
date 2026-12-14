@@ -22,6 +22,8 @@ class OrdersQuery extends FilterQuery {
 class ItemsQuery extends FilterQuery { @IsOptional() @IsIn(['NEW', 'LINKED', 'IGNORED', 'CONFIRM', 'DUPLICATE']) view?: string; }
 class StockQuery extends FilterQuery { @IsOptional() @IsIn(['DIVERGENT', 'PENDING', 'ERROR', 'OK']) view?: string; }
 class LinkDto { @IsUUID() productId: string; }
+class LinkListingDto { @Type(() => Number) @IsInt() @Min(0) @Max(499) index: number; @IsString() @Length(1, 100) sku: string; @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(1000) quantityFactor?: number; }
+class FactorDto { @Type(() => Number) @IsInt() @Min(1) @Max(1000) quantityFactor: number; }
 class ResolveDto { @IsString() @Length(3, 300) note: string; }
 class SyncDto {
   @IsUUID() connectionId: string;
@@ -49,6 +51,15 @@ export class MarketplacesController {
 
   @Post('orders/:id/resolve') @HttpCode(200) @RequirePermissions('integrations.manage')
   resolve(@CurrentAuth() ctx: AuthContext, @Param('id', ParseUUIDPipe) id: string, @Body() dto: ResolveDto) { return this.importer.resolve(ctx, id, dto.note); }
+
+  @Post('orders/:id/link-listing') @HttpCode(200) @RequirePermissions('integrations.manage')
+  linkListing(@CurrentAuth() ctx: AuthContext, @Param('id', ParseUUIDPipe) id: string, @Body() dto: LinkListingDto) { return this.svc.linkOrderItem(ctx, id, dto); }
+
+  @Post('links/:id/factor') @HttpCode(200) @RequirePermissions('integrations.manage')
+  linkFactor(@CurrentAuth() ctx: AuthContext, @Param('id', ParseUUIDPipe) id: string, @Body() dto: FactorDto) { return this.svc.setLinkFactor(ctx, id, dto.quantityFactor); }
+
+  @Post('links/:id/remove') @HttpCode(200) @RequirePermissions('integrations.manage')
+  removeLink(@CurrentAuth() ctx: AuthContext, @Param('id', ParseUUIDPipe) id: string) { return this.svc.removeLink(ctx, id); }
 
   @Get('items') @RequirePermissions('integrations.view')
   items(@CurrentAuth() ctx: AuthContext, @Query() q: ItemsQuery) { return this.svc.items(ctx, q); }

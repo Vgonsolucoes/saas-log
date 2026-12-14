@@ -148,6 +148,20 @@ export interface ExternalListingLink {
   quantityFactor: number;
 }
 
+/** O que o hub precisa para ligar um anúncio a um SKU: o anúncio é identificado por loja + anúncio + variação. */
+export interface ListingLinkInput {
+  /** SKU do hub. */
+  itemExternalId: string;
+  /** Marketplace no vocabulário do ERP (SHOPEE, MERCADO_LIVRE, TIKTOK_SHOP...): o conector traduz para o do hub. */
+  marketplace: string;
+  /** SKU do anúncio (ou da variação) como aparece no canal. */
+  platformSku: string;
+  storeId?: string;
+  listingId?: string;
+  variationId?: string;
+  quantityFactor?: number;
+}
+
 /** Estoque de um SKU no hub, no armazém sincronizado. */
 export interface RemoteStock {
   externalId: string;
@@ -257,6 +271,10 @@ export interface Connector {
   /** Um pedido no estado atual do canal. */
   fetchOrder?(ctx: ConnectionContext, p: { hubId: string }): Promise<OpResult<ExternalOrder | null>>;
   fetchListingLinks?(ctx: ConnectionContext, p: { cursor?: string }): Promise<OpResult<{ links: ExternalListingLink[]; nextCursor?: string }>>;
+  /** Liga (ou atualiza) um anúncio de uma loja a um SKU do hub, como o painel do hub faria. */
+  saveListingLink?(ctx: ConnectionContext, p: ListingLinkInput): Promise<OpResult<ExternalListingLink>>;
+  /** Desfaz a ligação de um anúncio com o SKU do hub (o anúncio fica com o último número enviado). */
+  removeListingLink?(ctx: ConnectionContext, p: { externalId: string }): Promise<OpResult<{ removed: true }>>;
   /** Lê até 100 SKUs; os que não existem no hub ficam fora da resposta. */
   readInventory?(ctx: ConnectionContext, p: { externalIds: string[] }): Promise<OpResult<RemoteStock[]>>;
   /** Grava o saldo físico só se ele ainda for `expectedOnHand`: uma venda feita no meio nunca é atropelada. */

@@ -1,5 +1,5 @@
 import {
-  BaseConnector, CapabilityMatrix, ConnectionContext, ConnectorInfo, Credentials, ExternalInvoice, ExternalListingLink, ExternalOrder, ExternalProduct, fail, HubInfo,
+  BaseConnector, CapabilityMatrix, ConnectionContext, ConnectorInfo, Credentials, ExternalInvoice, ExternalListingLink, ListingLinkInput, ExternalOrder, ExternalProduct, fail, HubInfo,
   InventorySetResult, okResult, OpResult, OrderStage, RemoteStock,
 } from './connector';
 
@@ -21,6 +21,8 @@ export const LOJEXA = {
 
 /** Canais que a LOJEXA chama de outro jeito. Canal novo entra com o próprio nome em maiúsculas. */
 const MARKETPLACE: Record<string, string> = { tiktok: 'TIKTOK_SHOP', tiktok_shop: 'TIKTOK_SHOP', mercadolivre: 'MERCADO_LIVRE', ml: 'MERCADO_LIVRE' };
+/** O caminho inverso: o canal como a LOJEXA o escreve ao gravar um vínculo (TIKTOK_SHOP → tiktok, MERCADO_LIVRE → mercadolivre). */
+export const lojexaPlatform = (marketplace: string) => ({ TIKTOK_SHOP: 'tiktok', MERCADO_LIVRE: 'mercadolivre' } as Record<string, string>)[marketplace] ?? marketplace.toLowerCase().replace(/[^a-z0-9]+/g, '');
 export const lojexaMarketplace = (channel: string) => MARKETPLACE[channel.toLowerCase()] ?? channel.toUpperCase().replace(/[^A-Z0-9]+/g, '_');
 /** Pedidos criados na própria LOJEXA (painel, PDV, app, lojas próprias): não são venda de marketplace. */
 const OWN_CHANNELS = new Set(['manual', 'pdv', 'mobile', 'desktop', 'siteb2c', 'lojab2b', 'api']);
@@ -117,6 +119,20 @@ const AUTH_MESSAGE: Record<string, string> = {
   API_KEY_REVOKED: 'A chave de API foi revogada na LOJEXA. Crie outra e conecte de novo.',
   API_KEY_EXPIRED: 'A chave de API da LOJEXA expirou. Crie outra e conecte de novo.',
 };
+/** Recusas ao ligar ou desligar um anúncio, em palavras. */
+const MAPPING_MESSAGE: Record<string, (details: Json) => string> = {
+  MAPPING_CONFLICT: (d) => {
+    const owner = str(d.master_sku) ?? str(object(d.mapping).master_sku) ?? str(object(d.owner).sku_code) ?? str(d.sku);
+    return `Este anúncio já está ligado a outro SKU na LOJEXA${owner ? ` (${owner})` : ''}. Desligue-o desse SKU primeiro.`;
+  },
+  SKU_NOT_FOUND: () => 'Esse SKU não existe na LOJEXA ou está inativo.',
+  MISSING_STORE: () => 'O pedido não informa a loja do anúncio: sem a loja a LOJEXA não envia estoque a ele.',
+  STORE_NOT_FOUND: () => 'A loja deste anúncio não está mais conectada na LOJEXA.',
+  INVALID_PLATFORM: () => 'A LOJEXA não aceita ligar anúncios deste canal.',
+  MISSING_PLATFORM_SKU: () => 'O anúncio não tem SKU no canal: cadastre um SKU no anúncio para poder ligá-lo.',
+  MAPPING_NOT_FOUND: () => 'Esta ligação já não existe na LOJEXA.',
+};
+
 /** Recusas por item que passam lendo o saldo de novo. */
 const ITEM_RETRY = new Set(['STOCK_CHANGED', 'STOCK_RACE_CONDITION', 'STOCK_ADJUST_FAILED']);
 
@@ -127,8 +143,8 @@ const ITEM_RETRY = new Set(['STOCK_CHANGED', 'STOCK_RACE_CONDITION', 'STOCK_ADJU
 export class LojexaConnector extends BaseConnector {
   readonly info: ConnectorInfo = {
     provider: LOJEXA.provider, displayName: 'LOJEXA', docsUrl: 'https://lojexa.com/docs', authType: 'API_KEY', category: 'HUB', region: 'BR',
-    notes: 'Uma chave conecta todas as suas lojas da LOJEXA (Shopee, TikTok Shop, Mercado Livre e outras). Crie a chave em Canais → Chaves de API, no painel da LOJEXA, com as permissões read:products, read:orders e write:stock. O envio de estoque para cada loja é ligado no painel da LOJEXA; a API não publica anúncios nem altera preços.',
-    credentialFields: [{ name: 'apiKey', label: 'Chave de API da LOJEXA', secret: true, hint: 'Começa com lj_live_. Crie em Canais → Chaves de API, com read:products, read:orders e write:stock.' }],
+    notes: 'Uma chave conecta todas as suas lojas da LOJEXA (Shopee, TikTok Shop, Mercado Livre e outras). Crie a chave em Canais → Chaves de API, no painel da LOJEXA, com as permissões read:products, read:orders e write:stock (e manage:mappings, para ligar anúncios pelo ERP). O envio de estoque para cada loja é ligado no painel da LOJEXA; a API não publica anúncios nem altera preços.',
+    credentialFields: [{ name: 'apiKey', label: 'Chave de API da LOJEXA', secret: true, hint: 'Começa com lj_live_. Crie em Canais → Chaves de API, com read:products, read:orders e write:stock; marque também manage:mappings para ligar anúncios pelo ERP.' }],
   };
 
   getCapabilities(): CapabilityMatrix {
@@ -138,14 +154,14 @@ export class LojexaConnector extends BaseConnector {
     };
   }
 
-  private async request(key: string, path: string, opts: { query?: Record<string, string | undefined>; body?: unknown; idempotencyKey?: string } = {}): Promise<OpResult<Json>> {
+  private async request(key: string, path: string, opts: { query?: Record<string, string | undefined>; body?: unknown; idempotencyKey?: string; method?: 'DELETE' } = {}): Promise<OpResult<Json>> {
     const url = new URL(LOJEXA.apiBase() + path);
     for (const [k, v] of Object.entries(opts.query ?? {})) if (v !== undefined) url.searchParams.set(k, v);
     let res: Response;
     let body: Json;
     try {
       res = await fetch(url, {
-        method: opts.body === undefined ? 'GET' : 'POST', redirect: 'manual', signal: AbortSignal.timeout(LOJEXA.timeoutMs),
+        method: opts.method ?? (opts.body === undefined ? 'GET' : 'POST'), redirect: 'manual', signal: AbortSignal.timeout(LOJEXA.timeoutMs),
         headers: {
           authorization: `Bearer ${key}`, accept: 'application/json',
           ...(opts.body === undefined ? {} : { 'content-type': 'application/json' }), ...(opts.idempotencyKey ? { 'idempotency-key': opts.idempotencyKey } : {}),
@@ -161,7 +177,10 @@ export class LojexaConnector extends BaseConnector {
     const wait = num(res.headers.get('retry-after'));
     const retryAfterMs = wait !== undefined && wait >= 0 ? Math.min(Math.ceil(wait), 3600) * 1000 + 500 : undefined;
     if (AUTH_CODES.has(code) || res.status === 401) return fail('AUTH', AUTH_MESSAGE[code] ?? 'A LOJEXA recusou a chave de API. Confira se copiou a chave inteira.');
-    if (code === 'INSUFFICIENT_SCOPE') return fail('VALIDATION', 'A chave da LOJEXA não tem a permissão necessária. Crie uma chave com read:products, read:orders e write:stock.');
+    if (code === 'INSUFFICIENT_SCOPE') return fail('VALIDATION', path.startsWith('/mapeamentos') && (opts.method !== undefined || opts.body !== undefined)
+      ? 'A chave da LOJEXA não tem a permissão para ligar anúncios. Crie uma chave com read:products, read:orders, write:stock e manage:mappings e conecte de novo.'
+      : 'A chave da LOJEXA não tem a permissão necessária. Crie uma chave com read:products, read:orders e write:stock.');
+    if (MAPPING_MESSAGE[code]) return fail('VALIDATION', MAPPING_MESSAGE[code](object(object(body.error).details)));
     if (code === 'COMPANY_SUSPENDED') return fail('ERROR', 'A empresa está suspensa na LOJEXA.');
     if (res.status === 429) return fail('RATE_LIMIT', 'Limite de chamadas por minuto da LOJEXA atingido.', retryAfterMs ?? 60_000);
     if (code === 'BATCH_IN_PROGRESS') return fail('UNAVAILABLE', 'A LOJEXA ainda está gravando o envio anterior.', retryAfterMs);
@@ -266,6 +285,33 @@ export class LojexaConnector extends BaseConnector {
         listingId: str(m.platform_product_id), variationId: str(m.platform_sku_id), listingSku: str(m.listing_sku) ?? str(m.platform_sku), quantityFactor: Math.max(1, int(m.quantity_factor) || 1),
       })),
     });
+  }
+
+  async saveListingLink(ctx: ConnectionContext, p: ListingLinkInput): Promise<OpResult<ExternalListingLink>> {
+    const factor = Math.trunc(p.quantityFactor ?? 1);
+    if (!(factor >= 1 && factor <= 1000)) return fail('VALIDATION', 'A quantidade por anúncio vai de 1 a 1000.');
+    const r = await this.api(ctx, '/mapeamentos', {
+      body: {
+        sku: p.itemExternalId, platform: lojexaPlatform(p.marketplace), platform_sku: p.platformSku, quantity_factor: factor,
+        ...(p.storeId && /^\d+$/.test(p.storeId) ? { store_id: Number(p.storeId) } : {}),
+        ...(p.listingId ? { platform_product_id: p.listingId } : {}),
+        // como texto: o id de variação do TikTok tem 19 dígitos e perderia os últimos como número
+        ...(p.variationId ? { platform_sku_id: p.variationId } : {}),
+      },
+    });
+    if (!r.ok) return r;
+    const m = object(r.data.data);
+    return okResult({
+      externalId: String(m.id), itemExternalId: str(m.master_sku) ?? p.itemExternalId, marketplace: str(m.platform) ? lojexaMarketplace(str(m.platform)!) : p.marketplace, storeId: str(m.store_id) ?? p.storeId,
+      storeName: str(m.store_name), listingId: str(m.platform_product_id) ?? p.listingId, variationId: str(m.platform_sku_id) ?? p.variationId,
+      listingSku: str(m.listing_sku) ?? str(m.platform_sku) ?? p.platformSku, quantityFactor: Math.max(1, int(m.quantity_factor) || factor),
+    });
+  }
+
+  async removeListingLink(ctx: ConnectionContext, p: { externalId: string }): Promise<OpResult<{ removed: true }>> {
+    if (!/^\d+$/.test(p.externalId)) return fail('VALIDATION', 'Ligação inválida.');
+    const r = await this.api(ctx, `/mapeamentos/${p.externalId}`, { method: 'DELETE' });
+    return r.ok ? okResult({ removed: true as const }) : r;
   }
 
   async readInventory(ctx: ConnectionContext, p: { externalIds: string[] }): Promise<OpResult<RemoteStock[]>> {

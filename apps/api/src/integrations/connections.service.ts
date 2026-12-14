@@ -455,7 +455,7 @@ export class ConnectionsService {
   }
 
   isHub(provider: string) { return this.registry.get(provider)?.info.category === 'HUB'; }
-  supports(provider: string, op: 'readInventory' | 'fetchListingLinks' | 'fetchOrder') { return typeof this.registry.get(provider)?.[op] === 'function'; }
+  supports(provider: string, op: 'readInventory' | 'fetchListingLinks' | 'fetchOrder' | 'saveListingLink' | 'removeListingLink') { return typeof this.registry.get(provider)?.[op] === 'function'; }
 
   /** Grava campos do sistema na configuração sem sobrescrever o que o usuário estiver salvando ao mesmo tempo. */
   async patchConfig(tenantId: string, id: string, patch: Partial<ConnectionConfig>) {

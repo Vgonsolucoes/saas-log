@@ -1,6 +1,7 @@
 'use client';
 
 import Link from 'next/link';
+import { Link2 } from 'lucide-react';
 import { useState } from 'react';
 import { Alert, Dialog, Skeleton, useUi } from '@/components/ui';
 import { api } from '@/lib/api';
@@ -9,10 +10,10 @@ import { LEDGER, useLive, when } from '../shared';
 
 interface Detail {
   id: string; marketplaceLabel: string; orderNumber: string; status: string; externalStatus: string | null; statusLabel: string | null; reason: string | null; storeName: string | null; orderedAt: string | null; channelUpdatedAt: string | null;
-  total: string | null; discount: string | null; shippingFee: string | null; carrier: string | null; trackingCode: string | null; buyer: string | null; cancelReason: string | null; canFetchOriginal: boolean;
+  total: string | null; discount: string | null; shippingFee: string | null; carrier: string | null; trackingCode: string | null; buyer: string | null; cancelReason: string | null; canFetchOriginal: boolean; canLinkListings: boolean;
   invoice: { status?: string; number?: string; series?: string; key?: string; issuedAt?: string; source?: string } | null; giftItems: number;
   salesOrder: { id: string; number: number; status: string } | null;
-  items: { sku: string | null; title: string | null; quantity: number; unitPrice: number; externalItemId: string; product: { id: string; sku: string; name: string } | null }[];
+  items: { sku: string | null; title: string | null; quantity: number; unitPrice: number; externalItemId: string; unlinkedListing: boolean; product: { id: string; sku: string; name: string } | null }[];
   events: { id: string; externalStatus: string | null; statusLabel: string | null; status: string; reason: string | null; createdAt: string }[];
 }
 interface Original { readAt: string; order: { status: string; total?: number; details?: { statusLabel?: string; channelStatus?: string; tracking?: string }; items: unknown[] } }
@@ -23,6 +24,15 @@ export function OrderDialog({ id, manage, onClose, onChanged }: { id: string; ma
   const { data: o, error, reload } = useLive<Detail>(`/marketplaces/orders/${id}`);
   const [orig, setOrig] = useState<Original | null>(null);
   const [busy, setBusy] = useState('');
+  const [linking, setLinking] = useState<{ index: number; sku: string; factor: string } | null>(null);
+  const linkListing = () => linking && run('l', async () => {
+    const factor = Number(linking.factor.trim() || '1');
+    if (!Number.isInteger(factor) || factor < 1 || factor > 1000) throw new Error('Unidades por venda: um número inteiro de 1 a 1000.');
+    const r = await api<{ order: { status: string; reason: string | null } }>(`/marketplaces/orders/${id}/link-listing`, 'POST', { index: linking.index, sku: linking.sku.trim(), quantityFactor: factor });
+    setLinking(null);
+    if (r.order.status === 'NEEDS_ATTENTION') ui.toast.info(`Anúncio ligado na LOJEXA. O pedido continua pendente: ${r.order.reason ?? 'veja o motivo.'}`); else ui.toast.ok('Anúncio ligado na LOJEXA e pedido processado.');
+    await reload(); onChanged();
+  });
   const run = async (k: string, fn: () => Promise<void>) => { setBusy(k); try { await fn(); } catch (e) { ui.toast.error((e as Error).message); } setBusy(''); };
 
   const reprocess = () => run('r', async () => {
@@ -64,7 +74,17 @@ export function OrderDialog({ id, manage, onClose, onChanged }: { id: string; ma
               <tbody>{o.items.map((i, n) => (
                 <tr key={n}>
                   <td>{i.title ?? '—'}<div className="muted mono" style={{ fontSize: '0.78rem' }}>{i.sku ?? i.externalItemId}</div></td>
-                  <td>{i.product ? <Link href={`/produtos/${i.product.id}`}>{i.product.sku} — {i.product.name}</Link> : <Link href={`/marketplaces/produtos?q=${encodeURIComponent(i.sku ?? '')}`} className="badge warn">Sem associação</Link>}</td>
+                  <td>{i.product ? <Link href={`/produtos/${i.product.id}`}>{i.product.sku} — {i.product.name}</Link> : <Link href={`/marketplaces/produtos?q=${encodeURIComponent(i.sku ?? '')}`} className="badge warn">Sem associação</Link>}
+                    {manage && o.canLinkListings && i.unlinkedListing && !i.product && (linking?.index === n
+                      ? <div className="row" style={{ gap: 6, marginTop: 6, flexWrap: 'wrap' }}>
+                          <input className="input" style={{ width: 170 }} placeholder="SKU do produto" value={linking.sku} onChange={(e) => setLinking({ ...linking, sku: e.target.value })} autoFocus />
+                          <input className="input" style={{ width: 90 }} type="number" min={1} max={1000} title="Unidades do produto por venda do anúncio (pacote com 3 = 3)" value={linking.factor} onChange={(e) => setLinking({ ...linking, factor: e.target.value })} />
+                          <button className={`btn sm primary ${busy === 'l' ? 'loading' : ''}`} disabled={!!busy || !linking.sku.trim()} onClick={linkListing}>Ligar</button>
+                          <button className="btn sm" disabled={!!busy} onClick={() => setLinking(null)}>Cancelar</button>
+                          <div className="muted" style={{ fontSize: '0.78rem', width: '100%' }}>SKU do produto no ERP (ou o SKU da LOJEXA) e quantas unidades cada venda do anúncio baixa.</div>
+                        </div>
+                      : <div><button className="btn sm ghost" style={{ marginTop: 4 }} disabled={!!busy} title="Liga este anúncio a um produto na LOJEXA, sem abrir o painel dela" onClick={() => setLinking({ index: n, sku: i.sku ?? '', factor: '1' })}><Link2 size={14} /> Ligar anúncio</button></div>)}
+                  </td>
                   <td className="num">{i.quantity}</td><td className="num">{brl(i.unitPrice)}</td>
                 </tr>
               ))}</tbody>

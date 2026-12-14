@@ -21,6 +21,7 @@ A arquitetura é a que o ERP já tinha: NestJS, Prisma e a fila durável `backgr
 | Importar pedidos e mudanças de situação | Suportado | `GET /orders` com cursor; a cada 5 min (mínimo 2) |
 | Consultar o pedido original | Suportado | `GET /orders/{id}` |
 | Importar produtos, anúncios e pacotes | Suportado | `GET /produtos`, `GET /mapeamentos`; uma vez por dia ou pelo botão |
+| Ligar, mudar o pacote e desligar anúncios pelo ERP | Suportado (escopo `manage:mappings`) | `POST /mapeamentos`, `DELETE /mapeamentos/{id}`: no detalhe do pedido (item sem vínculo → "Ligar anúncio") e em Marketplaces → Produtos ("Pacote", "Desligar") |
 | Alterar o saldo | Suportado | `POST /estoque/ajustes`, com `Idempotency-Key` e `expected_on_hand` |
 | Repasse do saldo a cada loja | **Parcial** | Só liga no painel da LOJEXA. A API informa se está ligado, não se o marketplace aceitou o número |
 | Comprador | **Parcial** | Vem mascarado, sem CPF nem endereço: uma venda importada não basta para emitir NF-e ao consumidor |
@@ -30,6 +31,7 @@ A arquitetura é a que o ERP já tinha: NestJS, Prisma e a fila durável `backgr
 | Pedidos da Amazon | Indisponível | A LOJEXA não os entrega pela API; use a conexão direta |
 
 ## Regras
+- **Ligar anúncio pelo ERP:** no item sem vínculo, informe o SKU do produto no ERP (associado a um SKU da LOJEXA nesta conexão) ou o SKU da própria LOJEXA, e quantas unidades cada venda do anúncio baixa. O ERP grava o vínculo na LOJEXA e processa o pedido de novo. Um anúncio já ligado a outro SKU é recusado pela LOJEXA (é preciso desligar antes).
 - **Pedido único:** empresa + marketplace + número do pedido. Reimportar, reconectar ou ler por duas conexões não cria outra venda.
 - **Baixa:** pedido pago reserva; enviado sai do físico (dá para desligar e expedir pelo ERP); cancelado libera; devolução fica pendente até alguém registrar a conferência na venda.
 - **Anúncio de pacote:** a venda de 2 pacotes de 3 reserva 6 unidades.
@@ -45,7 +47,7 @@ A arquitetura é a que o ERP já tinha: NestJS, Prisma e a fila durável `backgr
 Limite real: entre a venda e a leitura seguinte (2 a 5 min) outro marketplace ainda pode vender a mesma última unidade. A LOJEXA reserva entre as lojas dela, exceto na Shopee, que segundo a documentação só desconta no envio. O estoque de segurança reduz esse risco.
 
 ## Primeira conexão real
-1. Na LOJEXA, em Canais → Chaves de API, crie a chave com `read:products`, `read:orders` e `write:stock`.
+1. Na LOJEXA, em Canais → Chaves de API, crie a chave com `read:products`, `read:orders` e `write:stock`. Marque também `manage:mappings` para ligar anúncios sem abrir o painel da LOJEXA (a chave não pode ser editada depois: sem essa permissão, crie outra).
 2. No ERP, em Marketplaces → Conexões, conecte a LOJEXA, escolha o depósito e ative. O envio de estoque começa **desligado**.
 3. Confira em Pedidos dois ou três pedidos, incluindo um anúncio de pacote: a quantidade reservada deve bater. A documentação não diz se `quantity` vem em pacotes ou em unidades; o conector assume pacotes.
 4. Associe os produtos e veja em Gestão de estoque quantos mudam e quantos vão a zero.

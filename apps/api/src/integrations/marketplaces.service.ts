@@ -6,7 +6,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { ChannelCatalogService } from './channel-catalog.service';
 import { ChannelProductsService } from './channel-products.service';
 import { ConnectionConfig, ConnectionsService, throwFor } from './connections.service';
-import { ExternalOrder } from './connector';
+import { ExternalListingLink, ExternalOrder } from './connector';
 import { HubCatalogService } from './hub-catalog.service';
 import { JobQueue } from './job-queue';
 import { marketplaceLabel, RemoteState } from './marketplace';
@@ -157,10 +157,11 @@ export class MarketplacesService {
       return {
         ...o, marketplaceLabel: marketplaceLabel(o.marketplace), buyer: p.details?.buyerLabel ?? p.buyer?.nickname ?? null, cancelReason: p.details?.cancelReason ?? null, invoice: p.details?.invoice ?? null, giftItems: p.details?.giftItems ?? 0,
         canFetchOriginal: !!hubOrderId && this.connections.supports(o.connection.provider, 'fetchOrder'),
+        canLinkListings: this.connections.supports(o.connection.provider, 'saveListingLink') && (p.details?.marketplace ?? o.marketplace) !== o.connection.provider,
         items: items.map((i) => {
           const internal = maps.find((m) => m.externalId === i.externalItemId)?.internalId;
           return {
-            sku: i.sku ?? null, title: i.title ?? null, quantity: i.quantity, unitPrice: i.unitPrice, externalItemId: i.externalItemId, listingId: i.listingId ?? null,
+            sku: i.sku ?? null, title: i.title ?? null, quantity: i.quantity, unitPrice: i.unitPrice, externalItemId: i.externalItemId, listingId: i.listingId ?? null, unlinkedListing: i.externalItemId.startsWith('anuncio:'),
             product: prods.find((x) => (internal ? x.id === internal : x.sku === i.sku)) ?? null,
           };
         }),
@@ -192,6 +193,85 @@ export class MarketplacesService {
     await this.importer.importOrders(ctx.tenantId!, o.connectionId, [order]);
     const now = await this.ledger(ctx, id);
     return { id, status: now.status, reason: now.reason };
+  }
+
+  // ───────────── ligação de anúncios no hub ─────────────
+
+  /**
+   * Liga, no hub, o anúncio de um item de pedido que chegou sem SKU ao SKU do hub que corresponde a um produto do ERP — como o painel do hub
+   * faria, sem sair do ERP. O código informado é o SKU do produto no ERP (associado a um SKU do hub nesta conexão) ou o próprio SKU do hub.
+   * Depois o pedido pendente é processado de novo, já com o item ligado.
+   */
+  async linkOrderItem(ctx: AuthContext, id: string, dto: { index: number; sku: string; quantityFactor?: number }) {
+    const o = await this.ledger(ctx, id);
+    if (!this.connections.supports(o.connection.provider, 'saveListingLink')) throw new ConflictException('Este canal não permite ligar anúncios pelo ERP.');
+    const order = o.payload as unknown as ExternalOrder;
+    const item = order.items?.[dto.index];
+    if (!item) throw new NotFoundException('Item não encontrado no pedido.');
+    if (!item.externalItemId.startsWith('anuncio:')) throw new ConflictException('Este item já está ligado a um SKU no hub.');
+    const marketplace = order.details?.marketplace ?? o.marketplace;
+    const platformSku = item.sku ?? undefined;
+    if (!platformSku) throw new ConflictException('O anúncio não tem SKU no canal: cadastre um SKU no anúncio para poder ligá-lo.');
+    const hubSku = await this.hubSkuFor(ctx, o.connectionId, dto.sku);
+    const r = await this.connections.call(ctx.tenantId!, o.connectionId, 'saveListingLink', (c, cc) => c.saveListingLink!(cc, {
+      itemExternalId: hubSku, marketplace, platformSku, storeId: order.details?.storeId, listingId: item.listingId ?? undefined, variationId: item.variationId ?? undefined, quantityFactor: dto.quantityFactor ?? 1,
+    }));
+    if (!r.ok) throwFor(r);
+    await this.saveLink(ctx, o.connectionId, r.data, { orderId: id, listingId: item.listingId ?? null });
+    return o.status === 'NEEDS_ATTENTION' ? { link: r.data, order: await this.reprocess(ctx, id) } : { link: r.data, order: { id, status: o.status, reason: o.reason } };
+  }
+
+  /** Muda quantas unidades do SKU cada venda do anúncio baixa (anúncio de pacote), no hub e aqui. */
+  async setLinkFactor(ctx: AuthContext, linkId: string, quantityFactor: number) {
+    const l = await this.prisma.withContext(ctx, (tx) => tx.channelItemLink.findFirst({ where: { id: linkId, tenantId: ctx.tenantId! }, include: { connection: { select: { provider: true } } } }));
+    if (!l) throw new NotFoundException('Ligação não encontrada.');
+    if (!this.connections.supports(l.connection.provider, 'saveListingLink')) throw new ConflictException('Este canal não permite mudar ligações pelo ERP.');
+    if (!l.listingSku) throw new ConflictException('A ligação não guarda o SKU do anúncio: leia o catálogo de novo e tente outra vez.');
+    const r = await this.connections.call(ctx.tenantId!, l.connectionId, 'saveListingLink', (c, cc) => c.saveListingLink!(cc, {
+      itemExternalId: l.itemExternalId, marketplace: l.marketplace, platformSku: l.listingSku!, storeId: l.storeId ?? undefined, listingId: l.listingId ?? undefined, variationId: l.variationId ?? undefined, quantityFactor,
+    }));
+    if (!r.ok) throwFor(r);
+    await this.saveLink(ctx, l.connectionId, r.data, { linkId });
+    return r.data;
+  }
+
+  /** Desliga o anúncio do SKU no hub: ele deixa de receber o estoque por esta ligação e as vendas dele voltam a pedir vínculo. */
+  async removeLink(ctx: AuthContext, linkId: string) {
+    const l = await this.prisma.withContext(ctx, (tx) => tx.channelItemLink.findFirst({ where: { id: linkId, tenantId: ctx.tenantId! }, include: { connection: { select: { provider: true } } } }));
+    if (!l) throw new NotFoundException('Ligação não encontrada.');
+    if (!this.connections.supports(l.connection.provider, 'removeListingLink')) throw new ConflictException('Este canal não permite desligar anúncios pelo ERP.');
+    const r = await this.connections.call(ctx.tenantId!, l.connectionId, 'removeListingLink', (c, cc) => c.removeListingLink!(cc, { externalId: l.externalId }));
+    // já desligado no hub (pelo painel): basta esquecer aqui
+    if (!r.ok && !/Esta ligação já não existe/.test(r.message)) throwFor(r);
+    await this.prisma.withContext(ctx, async (tx) => {
+      await tx.channelItemLink.delete({ where: { id: l.id } });
+      await this.audit.record(tx, ctx, { action: 'channel_link.removed', entity: 'marketplace_connection', entityId: l.connectionId, metadata: { sku: l.itemExternalId, marketplace: l.marketplace, listingId: l.listingId, variationId: l.variationId } });
+    });
+    return { removed: true };
+  }
+
+  /** O SKU do hub para o código digitado: o SKU de um produto do ERP associado nesta conexão, ou um SKU do próprio hub. */
+  private async hubSkuFor(ctx: AuthContext, connectionId: string, code: string) {
+    const text = code.trim();
+    const found = await this.prisma.withContext(ctx, async (tx) => {
+      const product = await tx.product.findFirst({ where: { tenantId: ctx.tenantId!, sku: { equals: text, mode: 'insensitive' } }, select: { id: true } });
+      const viaProduct = product ? await tx.channelItem.findMany({ where: { tenantId: ctx.tenantId!, connectionId, productId: product.id, status: { in: ['LINKED', 'IMPORTED'] }, channelStatus: { not: 'removed' } }, select: { externalId: true } }) : [];
+      if (viaProduct.length === 1) return viaProduct[0].externalId;
+      if (viaProduct.length > 1) throw new ConflictException(`O produto ${text} está associado a mais de um SKU da LOJEXA: informe o SKU da LOJEXA.`);
+      const own = await tx.channelItem.findFirst({ where: { tenantId: ctx.tenantId!, connectionId, externalId: { equals: text, mode: 'insensitive' }, channelStatus: { not: 'removed' } }, select: { externalId: true } });
+      return own?.externalId ?? null;
+    });
+    if (!found) throw new NotFoundException(`"${text}" não é o SKU de um produto do ERP associado a esta conexão nem um SKU conhecido do hub. Associe o produto em Marketplaces → Produtos ou leia o catálogo de novo.`);
+    return found;
+  }
+
+  private async saveLink(ctx: AuthContext, connectionId: string, l: ExternalListingLink, why: Record<string, unknown>) {
+    await this.prisma.withContext(ctx, async (tx) => {
+      const { externalId, ...rest } = l;
+      const data = { ...rest, storeId: l.storeId ?? null, storeName: l.storeName ?? null, listingId: l.listingId ?? null, variationId: l.variationId ?? null, listingSku: l.listingSku ?? null, lastSeenAt: new Date() };
+      await tx.channelItemLink.upsert({ where: { connectionId_externalId: { connectionId, externalId } }, create: { tenantId: ctx.tenantId!, connectionId, externalId, ...data }, update: data });
+      await this.audit.record(tx, ctx, { action: 'channel_link.saved', entity: 'marketplace_connection', entityId: connectionId, metadata: { sku: l.itemExternalId, marketplace: l.marketplace, listingId: l.listingId ?? null, variationId: l.variationId ?? null, quantityFactor: l.quantityFactor, ...why } });
+    });
   }
 
   // ───────────── produtos e anúncios ─────────────

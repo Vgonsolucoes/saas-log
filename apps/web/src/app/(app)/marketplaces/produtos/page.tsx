@@ -36,6 +36,16 @@ export default function MarketplaceItemsPage() {
   };
   const link = (it: Item, productId: string) => run(it.id, async () => { await api(`/marketplaces/items/${it.id}/link`, 'POST', { productId }); return 'Associado. O estoque deste produto passa a alimentar o anúncio.'; });
   const action = (it: Item, a: string, msg: string) => run(it.id, async () => { await api(`/marketplaces/items/${it.id}/${a}`, 'POST', {}); return msg; });
+  const factor = async (it: Item, l: Item['links'][number]) => {
+    const v = await ui.prompt({ title: 'Unidades por venda do anúncio', label: 'Quantas unidades do produto cada venda deste anúncio baixa (pacote com 3 = 3)', defaultValue: String(l.quantityFactor), required: true });
+    if (v === null) return; const n = Number(v.trim());
+    if (!Number.isInteger(n) || n < 1 || n > 1000) { ui.toast.error('Informe um número inteiro de 1 a 1000.'); return; }
+    await run(it.id, async () => { await api(`/marketplaces/links/${l.id}/factor`, 'POST', { quantityFactor: n }); return n === 1 ? 'O anúncio volta a vender uma unidade por venda.' : `Cada venda do anúncio baixa ${n} unidades.`; });
+  };
+  const removeLink = async (it: Item, l: Item['links'][number]) => {
+    if (await ui.confirm({ title: 'Desligar o anúncio?', message: `O anúncio ${l.listingId} (${l.marketplaceLabel}${l.storeName ? ` · ${l.storeName}` : ''}) deixa de receber o estoque deste SKU na LOJEXA e fica com o último número enviado. As próximas vendas dele ficam pendentes até ser ligado de novo.`, danger: true, confirmLabel: 'Desligar' }))
+      await run(it.id, async () => { await api(`/marketplaces/links/${l.id}/remove`, 'POST', {}); return 'Anúncio desligado.'; });
+  };
   const unlink = async (it: Item) => {
     if (await ui.confirm({ title: 'Desfazer a associação?', message: 'O estoque do ERP deixa de ser enviado para este item e as próximas vendas dele ficam pendentes até uma nova associação. O saldo já anunciado não muda.', danger: true, confirmLabel: 'Desfazer' })) await action(it, 'unlink', 'Associação desfeita.');
   };
@@ -71,7 +81,7 @@ export default function MarketplaceItemsPage() {
               return (
                 <tr key={it.id}>
                   <td>{it.title ?? '—'}<div className="muted mono" style={{ fontSize: '0.78rem' }}>{it.sku ?? it.externalId}</div>{it.duplicateSku && <span className="badge warn">SKU duplicado</span>}</td>
-                  <td style={{ fontSize: '0.84rem' }}>{it.links.length === 0 ? <span className="muted">{it.provider === 'LOJEXA' ? 'Nenhum anúncio ligado na LOJEXA' : it.connectionLabel}</span> : it.links.map((l) => <div key={l.id}>{l.marketplaceLabel}{l.storeName && ` · ${l.storeName}`} <span className="muted mono">{l.listingId}</span>{l.quantityFactor !== 1 && <span className="badge info" style={{ marginLeft: 4 }} title="Cada unidade vendida neste anúncio baixa esta quantidade do produto.">pacote de {l.quantityFactor}</span>}</div>)}</td>
+                  <td style={{ fontSize: '0.84rem' }}>{it.links.length === 0 ? <span className="muted">{it.provider === 'LOJEXA' ? 'Nenhum anúncio ligado na LOJEXA' : it.connectionLabel}</span> : it.links.map((l) => <div key={l.id}>{l.marketplaceLabel}{l.storeName && ` · ${l.storeName}`} <span className="muted mono">{l.listingId}</span>{l.quantityFactor !== 1 && <span className="badge info" style={{ marginLeft: 4 }} title="Cada unidade vendida neste anúncio baixa esta quantidade do produto.">pacote de {l.quantityFactor}</span>}{manage && it.provider === 'LOJEXA' && <> <button className="btn sm ghost" disabled={!!busy} title="Quantas unidades cada venda deste anúncio baixa" onClick={() => factor(it, l)}>Pacote</button><button className="btn sm ghost" disabled={!!busy} title="Desligar este anúncio do SKU na LOJEXA" onClick={() => removeLink(it, l)}>Desligar</button></>}</div>)}</td>
                   <td className="num">{it.price ? brl(it.price) : '—'}</td>
                   <td>
                     {linked && it.product && <><span className="badge ok">Associado</span> <Link href={`/produtos/${it.product.id}`}>{it.product.sku} — {it.product.name}</Link></>}
