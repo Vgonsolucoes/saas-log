@@ -1,5 +1,6 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { ExternalOrder as LedgerRow, MarketplaceConnection, Prisma } from '@prisma/client';
+import { syncExternalInvoice } from '../fiscal/external-invoice';
 import { AuditService } from '../audit/audit.service';
 import { AuthContext, systemContext } from '../common/auth';
 import { PrismaService } from '../prisma/prisma.service';
@@ -52,13 +53,35 @@ export class OrderImportService {
   }
 
   private async importOne(tenantId: string, connectionId: string, order: ExternalOrder, opts: ImportOptions): Promise<Outcome> {
-    const run = () => this.prisma.withContext({ tenantId }, (tx) => this.processInTx(tx, tenantId, connectionId, order, opts));
+    const run = () => this.prisma.withContext({ tenantId }, async (tx) => {
+      // nota já cancelada no hub antes do processamento: deixa o cancelamento automático da venda seguir
+      await this.invoiceFor(tx, tenantId, connectionId, order);
+      const outcome = await this.processInTx(tx, tenantId, connectionId, order, opts);
+      await this.invoiceFor(tx, tenantId, connectionId, order);
+      return outcome;
+    });
     try {
       return await run();
     } catch (e) {
       if (isUnique(e)) return run(); // processamento concorrente do mesmo pedido: a segunda execução enxerga o resultado da primeira
       throw e;
     }
+  }
+
+  /** A NF-e que o hub emitiu para a venda entra no ERP como emitida (só registro: quem emite, cancela e guarda é o hub). */
+  private async invoiceFor(tx: Tx, tenantId: string, connectionId: string, order: ExternalOrder) {
+    const invoice = order.details?.invoice;
+    if (!invoice?.key) return;
+    const ledger = await tx.externalOrder.findUnique({ where: { connectionId_externalId: { connectionId, externalId: order.externalId } }, select: { id: true, salesOrderId: true, channelUpdatedAt: true, orderNumber: true, connection: { select: { provider: true } } } });
+    if (!ledger?.salesOrderId) return;
+    // leitura mais antiga que a já gravada não volta a situação da nota
+    const at = date(order.details?.updatedAt);
+    if (ledger.channelUpdatedAt && at && at < ledger.channelUpdatedAt) return;
+    const so = await tx.salesOrder.findFirst({ where: { id: ledger.salesOrderId, tenantId }, select: { total: true } });
+    await syncExternalInvoice(tx, {
+      tenantId, salesOrderId: ledger.salesOrderId, invoice, total: so ? Number(so.total) : order.total,
+      origin: { origin: ledger.connection.provider, connectionId, externalOrderId: ledger.id, orderNumber: ledger.orderNumber },
+    });
   }
 
   private async processInTx(tx: Tx, tenantId: string, connectionId: string, order: ExternalOrder, opts: ImportOptions): Promise<Outcome> {

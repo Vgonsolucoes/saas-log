@@ -32,7 +32,7 @@ interface RuleVersion { id: string; version: number; status: string; validFrom: 
 const RULE_TAXES = ['ICMS', 'IPI', 'PIS', 'COFINS', 'IBS_UF', 'IBS_MUN', 'CBS'];
 const rtcTax = (code: string) => code.startsWith('IBS_') || code === 'CBS';
 interface Rule { id: string; name: string; operation: string; originUf: string | null; destUf: string | null; ncmPrefix: string | null; regime: string | null; active: boolean; versions: RuleVersion[] }
-interface OutDoc { id: string; purpose?: string; model?: string; splitIndex?: number | null; splitTotal?: number | null; status: string; number: number | null; series: number | null; accessKey: string | null; environment: string; totalInvoice: string; issues: Issue[]; authProtocol: string | null; salesOrder: { number: number; customer: { name: string } } | null }
+interface OutDoc { id: string; purpose?: string; model?: string; splitIndex?: number | null; splitTotal?: number | null; status: string; number: number | null; series: number | null; accessKey: string | null; environment: string; totalInvoice: string; issues: Issue[]; authProtocol: string | null; authenticity?: string; external?: { origin: string; source?: string | null; orderNumber?: string | null } | null; hasXml?: boolean; salesOrder: { number: number; customer: { name: string } } | null }
 interface Product { id: string; sku: string; name: string }
 interface PO { id: string; number: number; status: string; supplier: { legalName: string } }
 interface OrderRow { id: string; number: number; status: string; fiscalDocType?: string; customer: { name: string } }
@@ -479,6 +479,18 @@ function OutgoingTab({ act, can }: TabProps) {
   }, [load]);
   const reload = () => { load(); if (sel) void open(sel.id); };
   const emit = can('fiscal.emit');
+  const extLabel = (e: NonNullable<OutDoc['external']>) => (e.origin === 'LOJEXA' ? 'LOJEXA' : e.origin);
+  const verify = async (id: string) => {
+    try { const r = await api<{ message: string }>(`/fiscal/outgoing/${id}/verify-external`, 'POST'); ui.toast.ok(r.message); } catch (e) { ui.toast.error((e as Error).message); }
+    reload();
+  };
+  const attach = (id: string, file?: File) => {
+    if (!file) return;
+    void file.text().then(async (xml) => {
+      try { const r = await api<{ message: string }>(`/fiscal/outgoing/${id}/xml`, 'POST', { xml }); ui.toast.ok(r.message); } catch (e) { ui.toast.error((e as Error).message); }
+      reload();
+    });
+  };
 
   return (
     <>
@@ -498,7 +510,7 @@ function OutgoingTab({ act, can }: TabProps) {
           <tbody>
             {!docs && <tr><td colSpan={7}><Skeleton rows={3} /></td></tr>}
             {docs?.length === 0 && <tr><td colSpan={7} className="empty">Nenhuma nota de saída preparada.</td></tr>}
-            {docs?.map((d) => <tr key={d.id}><td>{d.salesOrder?.number}{d.purpose === 'RETURN_SALE' ? <div><span className="badge warn">devolução</span></div> : null}{d.splitTotal ? <div><span className="badge brand">cupom {d.splitIndex}/{d.splitTotal}</span></div> : null}</td><td>{d.salesOrder?.customer.name}</td><td>{d.number ? `${d.number}/${d.series}` : '—'}</td><td className="num">{brl(d.totalInvoice)}</td><td>{d.environment}</td><td><span className={`badge ${badge(d.status)}`}>{STATUS_LABEL[d.status]}</span></td><td><button className="btn sm" onClick={() => open(d.id)}>Abrir</button></td></tr>)}
+            {docs?.map((d) => <tr key={d.id}><td>{d.salesOrder?.number}{d.purpose === 'RETURN_SALE' ? <div><span className="badge warn">devolução</span></div> : null}{d.splitTotal ? <div><span className="badge brand">cupom {d.splitIndex}/{d.splitTotal}</span></div> : null}</td><td>{d.salesOrder?.customer.name}</td><td>{d.number ? `${d.number}/${d.series}` : '—'}</td><td className="num">{brl(d.totalInvoice)}</td><td>{d.environment}</td><td><span className={`badge ${badge(d.status)}`}>{STATUS_LABEL[d.status]}</span>{d.external && <div><span className="badge info" title="Emitida fora do ERP; aqui fica o registro">emitida pela {extLabel(d.external)}</span></div>}</td><td><button className="btn sm" onClick={() => open(d.id)}>Abrir</button></td></tr>)}
           </tbody>
         </table></div>
       </section>
@@ -507,7 +519,16 @@ function OutgoingTab({ act, can }: TabProps) {
         <section className="card">
           <div className="row" style={{ justifyContent: 'space-between' }}>
             <h2>Pedido {sel.salesOrder?.number} <span className={`badge ${badge(sel.status)}`}>{STATUS_LABEL[sel.status]}</span></h2>
-            {emit && (
+            {sel.external ? (
+              <div className="row">
+                {sel.status === 'AUTHORIZED' && sel.hasXml && <>
+                  <a className="btn" href={`/api/fiscal/outgoing/${sel.id}/file?kind=danfe`} target="_blank" rel="noreferrer">Ver DANFE</a>
+                  <a className="btn" href={`/api/fiscal/outgoing/${sel.id}/file?kind=xml`}>Baixar XML</a>
+                </>}
+                <button className="btn" onClick={() => verify(sel.id)} title="Consulta a chave na SEFAZ com o certificado da empresa">Conferir na SEFAZ</button>
+                {can('fiscal.import') && sel.status === 'AUTHORIZED' && <label className="btn" style={{ cursor: 'pointer' }}>{sel.hasXml ? 'Trocar XML' : 'Anexar XML'}<input type="file" accept=".xml,text/xml" style={{ display: 'none' }} onChange={(e) => { attach(sel.id, e.target.files?.[0]); e.target.value = ''; }} /></label>}
+              </div>
+            ) : emit && (
               <div className="row">
                 {['PENDING_VALIDATION', 'READY_TO_TRANSMIT', 'REJECTED'].includes(sel.status) && <button className="btn" onClick={() => act(() => api(`/fiscal/outgoing/${sel.id}/revalidate`, 'POST'), 'Documento revalidado.', reload)}>Revalidar</button>}
                 {['READY_TO_TRANSMIT', 'COMMUNICATION_FAILURE'].includes(sel.status) && <button className="btn primary" onClick={async () => { if (await ui.confirm({ title: 'Transmitir nota?', message: `A nota será enviada à SEFAZ pelo provedor no ambiente de ${sel.environment === 'PRODUCAO' ? 'PRODUÇÃO (tem valor fiscal)' : 'homologação (sem valor fiscal)'}. Só pode ser desfeita por cancelamento.`, confirmLabel: 'Transmitir' })) void act(() => api(`/fiscal/outgoing/${sel.id}/transmit`, 'POST'), 'Resultado da transmissão registrado.', reload); }}>Transmitir</button>}
@@ -521,10 +542,11 @@ function OutgoingTab({ act, can }: TabProps) {
             )}
           </div>
           {sel.status === 'PENDING_CONSULT' && <div className="alert error">A resposta da transmissão é desconhecida. <strong>Não reenvie</strong>: use “Consultar situação” para evitar nota duplicada.</div>}
-          {sel.status === 'CANCELLED' && <div className="alert warn">Nota cancelada. O pedido pode ser faturado de novo.</div>}
+          {sel.external && <div className="alert info">NF-e <strong>emitida pela {extLabel(sel.external)}</strong>{sel.external.orderNumber ? ` para o pedido ${sel.external.orderNumber}` : ''}. O ERP só registra: o cancelamento e a carta de correção são feitos lá, e a situação daqui acompanha a leitura dos pedidos. {sel.authenticity === 'VERIFIED' ? 'Conferida na SEFAZ.' : 'Ainda não conferida na SEFAZ.'} {!sel.hasXml && sel.status === 'AUTHORIZED' && 'A LOJEXA não envia o XML pela API: anexe o arquivo para ter o XML e o DANFE aqui.'}</div>}
+          {sel.status === 'CANCELLED' && !sel.external && <div className="alert warn">Nota cancelada. O pedido pode ser faturado de novo.</div>}
           {sel.accessKey && <p className="muted">Chave <span className="mono">{formatAccessKey(sel.accessKey)}</span> · protocolo {sel.authProtocol ?? '—'}</p>}
           <IssueList issues={sel.issues} />
-          <EventsPanel kind="outgoing" id={sel.id} canAct={emit} authorized55={sel.status === 'AUTHORIZED' && sel.model === '55'} />
+          <EventsPanel kind="outgoing" id={sel.id} canAct={emit} authorized55={sel.status === 'AUTHORIZED' && sel.model === '55' && !sel.external} />
           <div className="table-wrap"><table>
             <thead><tr><th>#</th><th>Descrição</th><th>NCM</th><th>CFOP</th><th>Total</th><th>Impostos calculados (regra aprovada)</th></tr></thead>
             <tbody>{sel.items.map((i) => <tr key={i.line}><td>{i.line}</td><td>{i.description}</td><td>{i.ncm ?? '—'}</td><td>{i.cfop ?? '—'}</td><td className="num">{brl(i.totalValue)}</td><td className="muted">{Object.entries(i.declaredTax?.taxes ?? {}).map(([c, t]) => `${c} ${t.amount.toFixed(2)}`).join(' · ') || '—'}</td></tr>)}</tbody>

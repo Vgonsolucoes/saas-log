@@ -16,6 +16,7 @@ import { AuthContext } from '../common/auth';
 import { CommissionsService, fromCents, toCents } from '../commissions/commissions.service';
 import { NotificationsService } from '../notify/notifications';
 import { ensureSalesperson } from './ensure-salesperson';
+import { externalLabel, externalOrigin } from '../fiscal/marketplace-invoice';
 import { PrismaService } from '../prisma/prisma.service';
 import { SettingsService } from '../settings/settings.service';
 import { StockService } from '../stock/stock.service';
@@ -440,10 +441,12 @@ export class SalesService {
   private async fiscalCancellationPlan(tx: Tx, ctx: AuthContext, id: string) {
     const linkedNotes = await tx.fiscalDocument.findMany({
       where: { tenantId: ctx.tenantId!, salesOrderId: id, direction: 'EXIT', purpose: 'NORMAL' },
-      select: { id: true, model: true, number: true, status: true },
+      select: { id: true, model: true, number: true, status: true, providerState: true },
       orderBy: [{ splitIndex: 'asc' }, { id: 'asc' }],
     });
     const notes = linkedNotes.filter((note) => note.status !== 'CANCELLED');
+    const external = notes.find((note) => note.status === 'AUTHORIZED' && externalOrigin(note.providerState));
+    if (external) throw new ConflictException(`A NF-e ${external.number ?? ''} deste pedido foi emitida ${externalLabel(externalOrigin(external.providerState)!)}: cancele a nota lá primeiro. O ERP atualiza a situação na próxima leitura do pedido e então o pedido pode ser cancelado.`);
     const uncertain = notes.find((note) => !['AUTHORIZED', 'DRAFT', 'PENDING_VALIDATION', 'READY_TO_TRANSMIT', 'REJECTED'].includes(note.status));
     if (uncertain) throw new ConflictException(`Consulte a situação da ${uncertain.model === '65' ? 'NFC-e' : 'NF-e'} ${uncertain.number ?? uncertain.id} antes de cancelar o pedido (transmissão em andamento ou situação pendente).`);
 

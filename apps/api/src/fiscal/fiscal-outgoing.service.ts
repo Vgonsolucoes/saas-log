@@ -4,7 +4,8 @@ import { AuditService } from '../audit/audit.service';
 import { BrandingService } from '../branding/branding.service';
 import { AuthContext } from '../common/auth';
 import { isValidCnpj, isValidCpf, onlyDigits } from '../common/cnpj';
-import { marketplaceInvoiceBlock, SHARED_BUYER_PREFIX } from './marketplace-invoice';
+import { externalLabel, externalOrigin, marketplaceInvoiceBlock, SHARED_BUYER_PREFIX } from './marketplace-invoice';
+import { MAX_XML_BYTES, NfeParseError, parseNfe } from './nfe-xml';
 import { NotificationsService } from '../notify/notifications';
 import { PrismaService } from '../prisma/prisma.service';
 import { lockOrdersForFiscal } from '../sales/fiscal-cancellation';
@@ -89,11 +90,11 @@ export class FiscalOutgoingService implements OnModuleInit {
   }
 
   list(ctx: AuthContext, status?: string) {
-    return this.prisma.withContext(ctx, (tx) =>
-      tx.fiscalDocument.findMany({
+    return this.prisma.withContext(ctx, async (tx) =>
+      (await tx.fiscalDocument.findMany({
         where: { tenantId: ctx.tenantId!, direction: 'EXIT', ...(status ? { status } : {}) }, orderBy: { createdAt: 'desc' }, take: 100,
-        select: { id: true, model: true, status: true, purpose: true, splitIndex: true, splitTotal: true, number: true, series: true, accessKey: true, environment: true, totalInvoice: true, salesOrderId: true, issues: true, authProtocol: true, createdAt: true, salesOrder: { select: { number: true, customer: { select: { name: true } } } } },
-      }),
+        select: { id: true, model: true, status: true, purpose: true, splitIndex: true, splitTotal: true, number: true, series: true, accessKey: true, environment: true, totalInvoice: true, salesOrderId: true, issues: true, authProtocol: true, authenticity: true, providerState: true, createdAt: true, salesOrder: { select: { number: true, customer: { select: { name: true } } } } },
+      })).map(({ providerState, ...d }) => ({ ...d, external: externalOrigin(providerState) })),
     );
   }
 
@@ -105,7 +106,8 @@ export class FiscalOutgoingService implements OnModuleInit {
       });
       if (!d) throw new NotFoundException('Documento não encontrado.');
       const calc = d.calculationId ? await tx.taxCalculation.findFirst({ where: { id: d.calculationId, tenantId: ctx.tenantId! } }) : null;
-      return { ...d, calculation: calc ? { id: calc.id, engineVersion: calc.engineVersion, ruleVersionIds: calc.ruleVersionIds, pendencies: calc.pendencies } : null };
+      const hasXml = !!(await tx.fiscalXmlFile.findFirst({ where: { tenantId: ctx.tenantId!, documentId: id, kind: 'AUTHORIZED' }, select: { id: true } }));
+      return { ...d, external: externalOrigin(d.providerState), hasXml, calculation: calc ? { id: calc.id, engineVersion: calc.engineVersion, ruleVersionIds: calc.ruleVersionIds, pendencies: calc.pendencies } : null };
     });
   }
 
@@ -189,8 +191,9 @@ export class FiscalOutgoingService implements OnModuleInit {
       const out = [];
       for (const r of rets) {
         if (await tx.fiscalDocument.findFirst({ where: { tenantId: ctx.tenantId!, returnId: r.id, NOT: { status: 'CANCELLED' } }, select: { id: true } })) continue;
-        const originals = await tx.fiscalDocument.findMany({ where: { tenantId: ctx.tenantId!, salesOrderId: r.orderId, direction: 'EXIT', purpose: 'NORMAL', status: 'AUTHORIZED' }, select: { id: true, number: true, series: true, model: true } });
-        out.push({ returnId: r.id, orderNumber: r.order.number, customer: r.order.customer.name, createdAt: r.createdAt, reason: r.reason, items: r.items.map((i) => ({ sku: i.orderItem.product.sku, quantity: i.quantity })), original: originals.length === 1 ? originals[0] : null, blocked: originals.length === 0 ? 'A nota do pedido ainda não foi autorizada.' : originals.length > 1 ? 'O pedido foi dividido em vários cupons: emita a devolução manualmente.' : null });
+        const originals = await tx.fiscalDocument.findMany({ where: { tenantId: ctx.tenantId!, salesOrderId: r.orderId, direction: 'EXIT', purpose: 'NORMAL', status: 'AUTHORIZED' }, select: { id: true, number: true, series: true, model: true, providerState: true } });
+        const ext = originals.length === 1 ? externalOrigin(originals[0].providerState) : null;
+        out.push({ returnId: r.id, orderNumber: r.order.number, customer: r.order.customer.name, createdAt: r.createdAt, reason: r.reason, items: r.items.map((i) => ({ sku: i.orderItem.product.sku, quantity: i.quantity })), original: originals.length === 1 ? { id: originals[0].id, number: originals[0].number, series: originals[0].series, model: originals[0].model } : null, blocked: ext ? `A NF-e da venda foi emitida ${externalLabel(ext)}: a devolução fiscal também é feita lá.` : originals.length === 0 ? 'A nota do pedido ainda não foi autorizada.' : originals.length > 1 ? 'O pedido foi dividido em vários cupons: emita a devolução manualmente.' : null });
       }
       return out;
     });
@@ -210,6 +213,8 @@ export class FiscalOutgoingService implements OnModuleInit {
       if (!originals.length) throw new ConflictException('A nota fiscal do pedido original ainda não foi autorizada: não há o que referenciar.');
       if (originals.length > 1) throw new ConflictException('O pedido original foi dividido em vários cupons: a devolução fiscal precisa ser feita manualmente.');
       const orig = originals[0];
+      const ext = externalOrigin(orig.providerState);
+      if (ext) throw new ConflictException(`A NF-e da venda foi emitida ${externalLabel(ext)}: a devolução fiscal também é feita lá.`);
       if (!orig.accessKey) throw new ConflictException('A nota original não tem chave de acesso.');
       const est = await tx.establishment.findFirst({ where: { id: orig.establishmentId!, tenantId: ctx.tenantId!, active: true }, include: { company: true } });
       if (!est) throw new BadRequestException('Estabelecimento emissor não encontrado.');
@@ -564,6 +569,8 @@ export class FiscalOutgoingService implements OnModuleInit {
     const ref = await this.prisma.withContext(ctx, async (tx) => {
       const d = await this.lock(tx, ctx, id);
       if (d.status !== 'AUTHORIZED') throw new ConflictException('Só é possível cancelar uma nota autorizada.');
+      const ext = externalOrigin(d.providerState);
+      if (ext) throw new ConflictException(`Esta NF-e foi emitida ${externalLabel(ext)}: o cancelamento é feito lá, e a situação aqui muda sozinha na próxima leitura do pedido.`);
       const pc = await this.pctx.resolve(tx, ctx.tenantId!, d.establishmentId!, d.model as FiscalModel, (d.environment as FiscalEnvironment) ?? 'HOMOLOGACAO');
       if (!this.provider.cancel || !this.provider.isConfigured(pc)) {
         throw new HttpException({ message: 'O provedor configurado não permite cancelar por aqui: faça o cancelamento no provedor/SEFAZ.', code: 'NOT_SUPPORTED' }, HttpStatus.FAILED_DEPENDENCY);
@@ -597,6 +604,8 @@ export class FiscalOutgoingService implements OnModuleInit {
       const d = await this.lock(tx, ctx, id);
       if (d.model !== '55') throw new ConflictException('Carta de correção só existe para NF-e (modelo 55); NFC-e não aceita.');
       if (d.status !== 'AUTHORIZED') throw new ConflictException('Só é possível corrigir uma nota autorizada.');
+      const ext = externalOrigin(d.providerState);
+      if (ext) throw new ConflictException(`Esta NF-e foi emitida ${externalLabel(ext)}: a carta de correção é feita lá.`);
       if (!d.accessKey) throw new ConflictException('Nota sem chave de acesso.');
       const pc = await this.pctx.resolve(tx, ctx.tenantId!, d.establishmentId!, d.model as FiscalModel, (d.environment as FiscalEnvironment) ?? 'HOMOLOGACAO');
       if (!this.provider.sendEvent || !this.provider.isConfigured(pc)) throw new HttpException({ message: 'O provedor configurado não envia carta de correção por aqui.', code: 'NOT_SUPPORTED' }, HttpStatus.FAILED_DEPENDENCY);
@@ -620,6 +629,103 @@ export class FiscalOutgoingService implements OnModuleInit {
     return this.prisma.withContext(ctx, async (tx) => {
       if (!(await tx.fiscalDocument.findFirst({ where: { id, tenantId: ctx.tenantId! }, select: { id: true } }))) throw new NotFoundException('Documento não encontrado.');
       return tx.fiscalEvent.findMany({ where: { tenantId: ctx.tenantId!, documentId: id }, orderBy: { createdAt: 'desc' }, select: { id: true, kind: true, tpEvento: true, seq: true, text: true, status: true, statusCode: true, protocol: true, message: true, createdAt: true } });
+    });
+  }
+
+  // ───────────── nota emitida fora do ERP ─────────────
+
+  /**
+   * Confere na SEFAZ, com o certificado da empresa, a NF-e que o hub informou: autorizada (guarda o protocolo), cancelada ou desconhecida.
+   * Só com emissão direta na SEFAZ (a consulta é pela chave; provedores consultam pela referência deles).
+   */
+  async verifyExternal(ctx: AuthContext, id: string) {
+    const doc = await this.prisma.withContext(ctx, async (tx) => {
+      const d = await this.lock(tx, ctx, id);
+      if (!externalOrigin(d.providerState)) throw new ConflictException('Esta nota foi emitida pelo ERP: use "Consultar situação".');
+      if (!d.accessKey || !d.establishmentId) throw new ConflictException('Nota sem chave de acesso ou sem estabelecimento.');
+      const pc = await this.pctx.resolve(tx, ctx.tenantId!, d.establishmentId, d.model as FiscalModel, (d.environment as FiscalEnvironment) ?? 'PRODUCAO');
+      if (!this.provider.isConfigured(pc) || this.numberingOf(pc) !== 'SYSTEM') {
+        throw new HttpException({ message: 'Para conferir na SEFAZ, configure a emissão direta com o certificado digital do estabelecimento (Fiscal → Configuração).', code: 'NOT_SUPPORTED' }, HttpStatus.FAILED_DEPENDENCY);
+      }
+      return Object.assign(d, { pc });
+    });
+    const r = await this.provider.consult(doc.accessKey!, (doc.environment as FiscalEnvironment) ?? 'PRODUCAO', doc.pc);
+    return this.prisma.withContext(ctx, async (tx) => {
+      const d = await this.lock(tx, ctx, id);
+      const state = (d.providerState ?? {}) as Record<string, unknown>;
+      const data: Prisma.FiscalDocumentUpdateInput = {};
+      let message: string;
+      if (r.kind === 'AUTHORIZED') {
+        Object.assign(data, { status: 'AUTHORIZED', authProtocol: r.protocol, authStatusCode: r.statusCode, authenticity: 'VERIFIED', providerState: { ...state, protXml: r.protXml ?? state.protXml ?? null, verifiedAt: new Date().toISOString() } });
+        message = `Autorizada na SEFAZ (protocolo ${r.protocol}).`;
+      } else if (r.kind === 'CANCELLED') {
+        Object.assign(data, { status: 'CANCELLED', authStatusCode: r.statusCode ?? null, authenticity: 'VERIFIED', providerState: { ...state, verifiedAt: new Date().toISOString() } });
+        message = 'A SEFAZ informa que esta nota foi cancelada.';
+      } else if (r.kind === 'NOT_FOUND' || r.kind === 'REJECTED') {
+        data.issues = [{ severity: 'WARNING', code: 'SEFAZ_UNKNOWN_KEY', message: 'A SEFAZ não encontrou esta chave: confira a nota no emissor.' }] as unknown as Prisma.InputJsonValue;
+        message = 'A SEFAZ não encontrou esta chave de acesso.';
+      } else {
+        throw new HttpException({ message: 'A SEFAZ não respondeu. Tente de novo em alguns minutos.', code: 'UNAVAILABLE' }, HttpStatus.SERVICE_UNAVAILABLE);
+      }
+      await tx.fiscalDocument.update({ where: { id }, data });
+      await this.audit.record(tx, ctx, { action: 'fiscal.external_verified', entity: 'fiscal_document', entityId: id, metadata: { result: r.kind } });
+      return { id, result: r.kind, status: (data.status as string | undefined) ?? d.status, message };
+    });
+  }
+
+  /**
+   * Anexa o XML de uma NF-e emitida fora do ERP: precisa ser a mesma chave, do próprio estabelecimento e autorizado (com protocolo; sem ele, usa o
+   * protocolo trazido da SEFAZ na conferência). Passa a valer para download do XML, DANFE e devolução.
+   */
+  async attachXml(ctx: AuthContext, id: string, xml: string) {
+    if (Buffer.byteLength(xml, 'utf8') > MAX_XML_BYTES) throw new BadRequestException('Arquivo grande demais para um XML de NF-e.');
+    let parsed;
+    try { parsed = parseNfe(xml); } catch (e) {
+      if (e instanceof NfeParseError) throw new BadRequestException(`XML inválido: ${e.message}`);
+      throw e;
+    }
+    return this.prisma.withContext(ctx, async (tx) => {
+      const d = await this.lock(tx, ctx, id);
+      const doc = (await tx.fiscalDocument.findFirstOrThrow({ where: { id, tenantId: ctx.tenantId! }, include: { salesOrder: { include: { items: { include: { product: { select: { id: true, sku: true, barcode: true } } } } } } } }));
+      if (!externalOrigin(d.providerState)) throw new ConflictException('Esta nota foi emitida pelo ERP: o XML dela já é guardado aqui.');
+      if (parsed.accessKey !== d.accessKey) throw new BadRequestException(`O XML é de outra nota (chave ${parsed.accessKey}); esta é ${d.accessKey}.`);
+      if (!parsed.hasSignature) throw new BadRequestException('O XML não tem assinatura digital: use o XML autorizado da nota.');
+      const state = (d.providerState ?? {}) as Record<string, unknown>;
+      let content = xml.trim().replace(/^<\?xml[^>]*\?>\s*/, '');
+      let protocol = parsed.protocol;
+      if (!protocol) {
+        const prot = typeof state.protXml === 'string' ? state.protXml : null;
+        if (!prot) throw new BadRequestException('O XML não traz o protocolo de autorização (procure o arquivo "procNFe" / "nfeProc"), ou use "Conferir na SEFAZ" antes de anexar.');
+        content = nfeProc(content.replace(/^<nfeProc[^>]*>|<\/nfeProc>$/g, ''), prot);
+        protocol = { number: d.authProtocol ?? '', statusCode: d.authStatusCode ?? '100', reason: null, environment: null };
+      } else if (!['100', '150'].includes(protocol.statusCode)) {
+        throw new BadRequestException(`O protocolo do XML não é de autorização (código ${protocol.statusCode}).`);
+      }
+      const sha = (await import('node:crypto')).createHash('sha256').update(content).digest('hex');
+      if (await tx.fiscalXmlFile.findFirst({ where: { tenantId: ctx.tenantId!, documentId: id, kind: 'AUTHORIZED', sha256: sha }, select: { id: true } })) return { id, attached: false, message: 'Este XML já estava anexado.' };
+      await tx.fiscalXmlFile.create({ data: { tenantId: ctx.tenantId!, documentId: id, kind: 'AUTHORIZED', sha256: sha, content, source: 'anexado (emitida fora do ERP)', createdById: ctx.userId } });
+      await tx.fiscalDocument.update({
+        where: { id },
+        data: {
+          recipientDoc: parsed.recipient.doc, totalProducts: parsed.totals.vProd.toFixed(2), totalInvoice: parsed.totals.vNF.toFixed(2), totalFreight: parsed.totals.vFrete.toFixed(2),
+          issuedAt: parsed.issuedAt ?? d.issuedAt, authProtocol: protocol.number || d.authProtocol, authStatusCode: protocol.statusCode,
+        },
+      });
+      // itens da nota, ligados aos produtos do pedido pelo código (SKU) ou código de barras: a base para devolução e relatórios
+      if (!(await tx.fiscalDocumentItem.count({ where: { tenantId: ctx.tenantId!, documentId: id } }))) {
+        const products = doc.salesOrder?.items.map((i) => i.product) ?? [];
+        for (const it of parsed.items) {
+          const p = products.find((x) => x.sku.trim().toLowerCase() === it.supplierCode.trim().toLowerCase()) ?? (it.gtin ? products.find((x) => x.barcode === it.gtin) : undefined);
+          await tx.fiscalDocumentItem.create({
+            data: {
+              tenantId: ctx.tenantId!, documentId: id, line: it.line, supplierCode: it.supplierCode, gtin: it.gtin, description: it.description.slice(0, 500), ncm: it.ncm, cfop: it.cfop, unit: it.unit,
+              quantity: it.quantity.toFixed(4), unitValue: it.unitValue.toFixed(6), totalValue: it.totalValue.toFixed(2), declaredTax: it.declaredTax as Prisma.InputJsonValue, productId: p?.id ?? null, matchedBy: p ? 'SKU' : null,
+            },
+          });
+        }
+      }
+      await this.audit.record(tx, ctx, { action: 'fiscal.external_xml_attached', entity: 'fiscal_document', entityId: id, metadata: { accessKey: d.accessKey, sha256: sha } });
+      return { id, attached: true, message: 'XML anexado: o download do XML e o DANFE já estão disponíveis.' };
     });
   }
 

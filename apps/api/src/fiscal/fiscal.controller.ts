@@ -267,6 +267,12 @@ export class FiscalController {
     res.send(f.content);
   }
 
+  @Post('outgoing/:id/verify-external') @HttpCode(200) @RequirePermissions('fiscal.view')
+  verifyExternal(@CurrentAuth() ctx: AuthContext, @Param('id', ParseUUIDPipe) id: string) { return this.outgoing.verifyExternal(ctx, id); }
+
+  @Post('outgoing/:id/xml') @HttpCode(200) @RequirePermissions('fiscal.import')
+  attachXml(@CurrentAuth() ctx: AuthContext, @Param('id', ParseUUIDPipe) id: string, @Body() dto: ImportDto) { return this.outgoing.attachXml(ctx, id, dto.xml); }
+
   @Post('outgoing/:id/consult') @HttpCode(200) @RequirePermissions('fiscal.emit')
   consult(@CurrentAuth() ctx: AuthContext, @Param('id', ParseUUIDPipe) id: string) { return this.outgoing.consult(ctx, id); }
 }

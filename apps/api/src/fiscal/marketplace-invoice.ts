@@ -22,3 +22,23 @@ export function marketplaceInvoiceBlock(p: { payload?: unknown; sharedBuyer: boo
   }
   return null;
 }
+
+// ───────────── nota emitida fora do ERP (pelo hub) ─────────────
+
+/** Marca, em `providerState.origin`, a NF-e que o ERP só registra: emitida e guardada por outro sistema. */
+export interface ExternalOrigin { origin: string; source?: string | null; connectionId?: string; externalOrderId?: string; orderNumber?: string | null; hubStatus?: string | null }
+
+export const externalOrigin = (providerState: unknown): ExternalOrigin | null => {
+  const s = (providerState ?? {}) as Partial<ExternalOrigin>;
+  return typeof s.origin === 'string' && s.origin ? (s as ExternalOrigin) : null;
+};
+
+export const externalLabel = (o: ExternalOrigin) => (o.origin === 'LOJEXA' ? 'pela LOJEXA' : `por ${o.origin}`);
+
+/** Situação no ERP para a situação que o hub informa: autorizada, cancelada, ou nenhuma (ainda não autorizada / negada: não há nota a registrar). */
+export function externalInvoiceStatus(status?: string | null): 'AUTHORIZED' | 'CANCELLED' | null {
+  const s = (status ?? '').toLowerCase();
+  if (/cancel/.test(s)) return 'CANCELLED';
+  if (/(deneg|denied|reject|rejeit|recus|erro|error|fail|falh|pend|process|aguard|draft|rascunho|inutiliz)/.test(s)) return null;
+  return 'AUTHORIZED';
+}

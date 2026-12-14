@@ -31,6 +31,7 @@ A arquitetura é a que o ERP já tinha: NestJS, Prisma e a fila durável `backgr
 | Pedidos da Amazon | Indisponível | A LOJEXA não os entrega pela API; use a conexão direta |
 
 ## Regras
+- **NF-e emitida pela LOJEXA:** quando o pedido chega com a nota (chave de 44 dígitos de um CNPJ da empresa), o ERP a registra em Fiscal → Notas de saída como **Autorizada**, ligada à venda, marcada "emitida pela LOJEXA". O ERP não cancela, não corrige nem faz devolução dessa nota (é na LOJEXA); quando a LOJEXA informa o cancelamento, a nota fica Cancelada aqui. "Conferir na SEFAZ" consulta a chave com o certificado do estabelecimento (emissão direta). A API da LOJEXA não entrega o XML e a SEFAZ não o devolve ao emitente: "Anexar XML" guarda o arquivo (mesma chave, assinado, com protocolo) e libera XML, DANFE e itens da nota.
 - **Ligar anúncio pelo ERP:** no item sem vínculo, informe o SKU do produto no ERP (associado a um SKU da LOJEXA nesta conexão) ou o SKU da própria LOJEXA, e quantas unidades cada venda do anúncio baixa. O ERP grava o vínculo na LOJEXA e processa o pedido de novo. Um anúncio já ligado a outro SKU é recusado pela LOJEXA (é preciso desligar antes).
 - **Pedido único:** empresa + marketplace + número do pedido. Reimportar, reconectar ou ler por duas conexões não cria outra venda.
 - **Baixa:** pedido pago reserva; enviado sai do físico (dá para desligar e expedir pelo ERP); cancelado libera; devolução fica pendente até alguém registrar a conferência na venda.
