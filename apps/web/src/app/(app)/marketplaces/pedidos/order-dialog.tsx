@@ -10,6 +10,7 @@ import { LEDGER, useLive, when } from '../shared';
 interface Detail {
   id: string; marketplaceLabel: string; orderNumber: string; status: string; externalStatus: string | null; statusLabel: string | null; reason: string | null; storeName: string | null; orderedAt: string | null; channelUpdatedAt: string | null;
   total: string | null; discount: string | null; shippingFee: string | null; carrier: string | null; trackingCode: string | null; buyer: string | null; cancelReason: string | null; canFetchOriginal: boolean;
+  invoice: { status?: string; number?: string; series?: string; key?: string; issuedAt?: string; source?: string } | null; giftItems: number;
   salesOrder: { id: string; number: number; status: string } | null;
   items: { sku: string | null; title: string | null; quantity: number; unitPrice: number; externalItemId: string; product: { id: string; sku: string; name: string } | null }[];
   events: { id: string; externalStatus: string | null; statusLabel: string | null; status: string; reason: string | null; createdAt: string }[];
@@ -41,6 +42,7 @@ export function OrderDialog({ id, manage, onClose, onChanged }: { id: string; ma
         {!o && !error && <Skeleton rows={5} />}
         {o && (
           <>
+            {o.giftItems > 0 && <Alert kind="warn">{o.giftItems === 1 ? 'Um item é brinde' : `${o.giftItems} itens são brindes`} (preço zero no canal): na nota fiscal ele vai como bonificação, não como venda.</Alert>}
             {o.reason && <Alert kind={o.status === 'NEEDS_ATTENTION' ? 'warn' : 'info'}>{o.reason}</Alert>}
             <div className="grid cols-2" style={{ marginBottom: 12 }}>
               <div>
@@ -53,6 +55,7 @@ export function OrderDialog({ id, manage, onClose, onChanged }: { id: string; ma
                 <div><span className="muted">Loja:</span> {o.storeName ?? '—'}</div>
                 <div><span className="muted">Comprador:</span> {o.buyer ?? 'não informado pelo canal'}</div>
                 <div><span className="muted">Frete:</span> {brl(o.shippingFee)} · <span className="muted">Desconto:</span> {brl(o.discount)}</div>
+                <div><span className="muted">NF-e:</span> {o.invoice?.key ? <>nº {o.invoice.number ?? '—'}{o.invoice.series && ` série ${o.invoice.series}`} · {o.invoice.source === 'lojexa' ? 'emitida pela LOJEXA' : o.invoice.source === 'externa' ? 'emitida por outro sistema' : 'emitida fora do ERP'}{o.invoice.status === 'cancelled' && ' (cancelada)'}<div className="muted mono" style={{ fontSize: '0.78rem' }}>{o.invoice.key}</div></> : 'não informada pelo canal'}</div>
                 <div><span className="muted">Rastreio:</span> {o.trackingCode ? `${o.carrier ? `${o.carrier} · ` : ''}${o.trackingCode}` : '—'}</div>
               </div>
             </div>

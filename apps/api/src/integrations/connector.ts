@@ -105,6 +105,21 @@ export interface ExternalOrderDetails {
   tracking?: string;
   cancelReason?: string;
   buyerLabel?: string;
+  /** NF-e que o hub informa para o pedido (emitida por ele ou espelhada do marketplace). Com ela, o ERP não emite outra para a mesma venda. */
+  invoice?: ExternalInvoice;
+  /** Itens que o canal marca como brinde (preço zero): pedem CFOP de bonificação, não de venda. */
+  giftItems?: number;
+}
+
+export interface ExternalInvoice {
+  status?: string;
+  number?: string;
+  series?: string;
+  /** Chave de acesso de 44 dígitos (só aceita se tiver exatamente 44). */
+  key?: string;
+  issuedAt?: string;
+  /** Quem emitiu: "lojexa" (o próprio hub) ou "externa" (outro sistema, espelhado pelo hub). */
+  source?: string;
 }
 
 /** Pedido normalizado de um canal. O campo status usa o vocabulário do canal; o importador decide o que fazer. */

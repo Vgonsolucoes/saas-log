@@ -38,6 +38,8 @@ A arquitetura é a que o ERP já tinha: NestJS, Prisma e a fila durável `backgr
 - **Um produto do ERP liga-se a um SKU da LOJEXA por conexão.** Os vários anúncios ficam ligados a esse SKU lá.
 - **Qualquer mudança de saldo** grava um aviso na mesma transação (`channel_stock_changes`). Em até 10 s vira uma tarefa só com os produtos alterados. Falha no envio não desfaz a venda: fica pendente e é repetida.
 - **Baixar o número é imediato; aumentar espera.** Se o saldo caiu na LOJEXA sem o ERP saber, provavelmente é uma venda ainda não lida. O ERP só repõe depois de ler os pedidos posteriores à queda.
+- **NF-e:** a LOJEXA informa no pedido a nota já emitida (`invoice`: número, série, chave, origem). Ela aparece no detalhe do pedido em Marketplaces, e o ERP recusa emitir outra para a mesma venda. Como o comprador vem mascarado, a venda fica no cadastro geral da loja e o ERP também recusa emitir para ele: a nota é emitida na LOJEXA. Não preencha CPF nem endereço no cadastro geral da loja, porque ele é usado em todas as vendas dela.
+- **Brinde** (`is_gift`, preço zero): o pedido avisa, porque na nota ele vai como bonificação, não como venda.
 - **Unidade disputada:** venda sem estoque fica como pendência, e o que chegar atende primeiro a ela, antes de voltar ao anúncio.
 
 Limite real: entre a venda e a leitura seguinte (2 a 5 min) outro marketplace ainda pode vender a mesma última unidade. A LOJEXA reserva entre as lojas dela, exceto na Shopee, que segundo a documentação só desconta no envio. O estoque de segurança reduz esse risco.

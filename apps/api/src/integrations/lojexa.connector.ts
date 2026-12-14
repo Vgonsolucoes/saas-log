@@ -1,5 +1,5 @@
 import {
-  BaseConnector, CapabilityMatrix, ConnectionContext, ConnectorInfo, Credentials, ExternalListingLink, ExternalOrder, ExternalProduct, fail, HubInfo,
+  BaseConnector, CapabilityMatrix, ConnectionContext, ConnectorInfo, Credentials, ExternalInvoice, ExternalListingLink, ExternalOrder, ExternalProduct, fail, HubInfo,
   InventorySetResult, okResult, OpResult, OrderStage, RemoteStock,
 } from './connector';
 
@@ -44,7 +44,7 @@ export function normalizeLojexaOrder(o: Json): ExternalOrder | null {
   const channel = str(o.channel)?.toLowerCase();
   const number = str(o.channel_order_id) ?? (str(o.id) ? `LOJEXA-${str(o.id)}` : undefined);
   if (!channel || !number || SKIP_CHANNELS.has(channel)) return null;
-  const status = object(o.status), amounts = object(o.amounts), shipping = object(o.shipping), store = object(o.store), buyer = object(o.buyer);
+  const status = object(o.status), amounts = object(o.amounts), shipping = object(o.shipping), store = object(o.store), buyer = object(o.buyer), invoice = object(o.invoice);
   const channelStatus = str(status.channel) ?? '';
   const paidAt = str(o.paid_at);
   const stage = lojexaStage(channelStatus, paidAt);
@@ -73,10 +73,21 @@ export function normalizeLojexaOrder(o: Json): ExternalOrder | null {
       marketplace, number, stage, channelStatus, statusLabel: str(status.channel_label), hubId: str(o.id), storeId, storeName: str(store.name),
       paidAt, shippedAt: str(shipping.shipped_at), updatedAt: str(o.updated_at),
       shippingFee: num(amounts.shipping_fee), discount: num(amounts.discount), carrier: str(shipping.carrier), tracking: str(shipping.tracking_code),
+      invoice: lojexaInvoice(invoice), giftItems: rows(o.items).filter((i) => i.is_gift === true).length || undefined,
       cancelReason: str(o.cancel_reason), buyerLabel: [str(buyer.name) ?? str(buyer.username), [str(buyer.city), str(buyer.state)].filter(Boolean).join('/')].filter(Boolean).join(' · ') || undefined,
     },
     raw: o,
   };
+}
+
+/**
+ * A NF-e do pedido como a LOJEXA a informa (a última emitida por ela ou, sem ela, a espelhada de outro sistema). Sem chave de 44 dígitos não há nota
+ * a considerar: "pendente" ou um número solto não impedem o ERP de emitir.
+ */
+export function lojexaInvoice(i: Json): ExternalInvoice | undefined {
+  const key = str(i.key)?.replace(/\D/g, '');
+  if (!key || key.length !== 44) return undefined;
+  return { status: str(i.status), number: str(i.number), series: str(i.series), key, issuedAt: str(i.issued_at), source: str(i.source) };
 }
 
 function normalizeProduct(p: Json): ExternalProduct {

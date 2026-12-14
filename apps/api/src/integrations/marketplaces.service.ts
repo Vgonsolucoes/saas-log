@@ -155,7 +155,7 @@ export class MarketplacesService {
       });
       const events = await tx.externalOrderEvent.findMany({ where: { tenantId, externalOrderId: id }, orderBy: { id: 'asc' } });
       return {
-        ...o, marketplaceLabel: marketplaceLabel(o.marketplace), buyer: p.details?.buyerLabel ?? p.buyer?.nickname ?? null, cancelReason: p.details?.cancelReason ?? null,
+        ...o, marketplaceLabel: marketplaceLabel(o.marketplace), buyer: p.details?.buyerLabel ?? p.buyer?.nickname ?? null, cancelReason: p.details?.cancelReason ?? null, invoice: p.details?.invoice ?? null, giftItems: p.details?.giftItems ?? 0,
         canFetchOriginal: !!hubOrderId && this.connections.supports(o.connection.provider, 'fetchOrder'),
         items: items.map((i) => {
           const internal = maps.find((m) => m.externalId === i.externalItemId)?.internalId;

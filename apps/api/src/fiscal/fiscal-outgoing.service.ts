@@ -4,6 +4,7 @@ import { AuditService } from '../audit/audit.service';
 import { BrandingService } from '../branding/branding.service';
 import { AuthContext } from '../common/auth';
 import { isValidCnpj, isValidCpf, onlyDigits } from '../common/cnpj';
+import { marketplaceInvoiceBlock, SHARED_BUYER_PREFIX } from './marketplace-invoice';
 import { NotificationsService } from '../notify/notifications';
 import { PrismaService } from '../prisma/prisma.service';
 import { lockOrdersForFiscal } from '../sales/fiscal-cancellation';
@@ -122,6 +123,13 @@ export class FiscalOutgoingService implements OnModuleInit {
       if (['DRAFT', 'PENDING_APPROVAL', 'CANCELLED'].includes(order.status)) throw new ConflictException(`Pedido "${order.status}" não pode ser faturado.`);
       const existingDocs = await tx.fiscalDocument.findMany({ where: { tenantId: ctx.tenantId!, salesOrderId: order.id, direction: 'EXIT', NOT: { status: 'CANCELLED' } }, orderBy: [{ splitIndex: 'asc' }, { createdAt: 'asc' }] });
       if (existingDocs.length) return { id: existingDocs[0].id, ids: existingDocs.map((d) => d.id), existing: true, status: existingDocs[0].status, parts: existingDocs.length };
+      if (order.channel === 'MARKETPLACE') {
+        // venda de marketplace: o hub pode já ter emitido a nota, e o comprador pode ser o cadastro geral da loja (sem CPF nem endereço)
+        const ext = await tx.externalOrder.findFirst({ where: { tenantId: ctx.tenantId!, salesOrderId: order.id }, orderBy: { updatedAt: 'desc' }, select: { payload: true, orderNumber: true, marketplace: true } });
+        const shared = await tx.externalEntityMapping.findFirst({ where: { tenantId: ctx.tenantId!, entityType: 'BUYER', internalId: order.customerId, externalId: { startsWith: SHARED_BUYER_PREFIX } }, select: { id: true } });
+        const why = marketplaceInvoiceBlock({ payload: ext?.payload, sharedBuyer: !!shared, orderNumber: ext?.orderNumber, marketplace: ext?.marketplace });
+        if (why) throw new ConflictException(why);
+      }
       // O documento segue o que foi escolhido na venda (NF-e = 55, NFC-e = 65); sem escolha, NF-e.
       const model: FiscalModel = dto.model ?? (order.fiscalDocType === 'NFCE' ? '65' : '55');
 
