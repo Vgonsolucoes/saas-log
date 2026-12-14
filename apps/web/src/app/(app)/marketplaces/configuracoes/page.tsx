@@ -15,16 +15,21 @@ export default function MarketplaceSettingsPage() {
   const { data, error, reload } = useLive<Conn[]>('/integrations/connections');
   const { data: structure } = useLive<{ establishments: { warehouses: Wh[] }[] }[]>('/structure');
   const whs = structure?.flatMap((c) => c.establishments.flatMap((e) => e.warehouses)).filter((w) => w.active) ?? [];
-  const conns = data?.filter((c) => c.status !== 'DISCONNECTED');
+  const conns = data?.filter((c) => c.status !== 'DISCONNECTED').sort((a, b) => Number(a.status === 'NOT_CONNECTED') - Number(b.status === 'NOT_CONNECTED'));
   return (
     <>
       <MarketplacesHeader description="Regras de cada conexão: de que depósito sai o estoque, quanto anunciar e o que fazer com pedidos, envios e cancelamentos." />
       {error && <Alert kind="error">{error}</Alert>}
       {(!conns || !structure) && !error && <Skeleton rows={6} />}
       {conns?.length === 0 && <EmptyState title="Nenhuma conexão" action={<Link className="btn primary" href="/integracoes">Conectar uma conta</Link>}>As regras aparecem aqui depois que uma conta for conectada.</EmptyState>}
-      {structure && conns?.map((c) => <Settings key={c.id} c={c} whs={whs} manage={manage} onSaved={() => void reload()} />)}
+      {structure && conns?.map((c) => c.status === 'NOT_CONNECTED' ? <Unfinished key={c.id} c={c} /> : <Settings key={c.id} c={c} whs={whs} manage={manage} onSaved={() => void reload()} />)}
     </>
   );
+}
+
+/** Tentativa de conexão que não terminou: não tem conta, então não há regra para ajustar. */
+function Unfinished({ c }: { c: Conn }) {
+  return <Alert kind="warn"><strong>{c.label}: conexão não concluída.</strong> Nenhuma conta foi ligada a ela. Em <Link href="/integracoes">Conexões</Link>, clique em “Gerenciar” e depois em “Conectar conta” para terminar, ou em “Desconectar” para retirá-la da lista.</Alert>;
 }
 
 function Settings({ c, whs, manage, onSaved }: { c: Conn; whs: Wh[]; manage: boolean; onSaved: () => void }) {

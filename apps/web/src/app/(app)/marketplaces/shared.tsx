@@ -26,6 +26,9 @@ export function MarketplacesHeader({ description, actions }: { description: Reac
 
 export interface Option { value: string; label: string }
 export interface Conn { id: string; provider: string; label: string; status: string; externalAccountId: string | null; warehouseId: string | null; config: Record<string, unknown>; lastSyncAt: string | null }
+export interface HubStore { marketplace: string; storeId: string; name: string; status: string; pushEnabled: boolean }
+const MARKET: Record<string, string> = { SHOPEE: 'Shopee', TIKTOK_SHOP: 'TikTok Shop', MERCADO_LIVRE: 'Mercado Livre', MAGALU: 'Magalu', AMAZON: 'Amazon', SHEIN: 'SHEIN', TEMU: 'Temu', NUVEMSHOP: 'Nuvemshop', SHOPIFY: 'Shopify' };
+export const marketplaceName = (m: string) => MARKET[m] ?? m.split('_').map((w) => w.charAt(0) + w.slice(1).toLowerCase()).join(' ');
 export const isLive = (c: { status: string }) => ['ACTIVE', 'SYNC_ERROR'].includes(c.status);
 export const CONN_STATUS: Record<string, [string, string]> = {
   NOT_CONNECTED: ['Não conectada', ''], AWAITING_AUTHORIZATION: ['Aguardando autorização', 'warn'], TEST_PENDING: ['Teste pendente', 'warn'], INCOMPLETE_CONFIG: ['Configuração incompleta', 'warn'],

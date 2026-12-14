@@ -5,9 +5,9 @@ import { useCallback, useEffect, useState } from 'react';
 import { api } from '@/lib/api';
 import { useUi, Alert, Skeleton } from '@/components/ui';
 import { useSession } from '@/lib/session';
-import { MarketplacesHeader } from '../marketplaces/shared';
+import { marketplaceName, MarketplacesHeader, type HubStore } from '../marketplaces/shared';
 import { ChannelCatalog } from './catalog-import';
-import { ChannelGallery, type Provider, type Support } from './gallery';
+import { LojexaCard, type Provider, type Support } from './lojexa-card';
 
 interface Connection {
   id: string; provider: string; label: string; status: string; externalAccountId: string | null; warehouseId: string | null; config: Record<string, unknown>;
@@ -110,9 +110,11 @@ export default function IntegracoesPage() {
   /** Um passo: cria a conexão, grava o depósito e leva o usuário à autorização no canal (o teste roda ao voltar). */
   async function connect(p: Provider, label: string, warehouseId: string, credentials?: Record<string, string>) {
     setError(''); setOk('');
-    let created: (Connection & { webhook: { path: string; secret: string } }) | null = null;
+    let created: (Connection & { webhook?: { path: string; secret: string } }) | null = null;
     try {
-      created = await api<Connection & { webhook: { path: string; secret: string } }>('/integrations/connections', 'POST', { provider: p.provider, label });
+      // uma tentativa que falhou deixa a conexão vazia: usa a mesma em vez de criar outra
+      created = credentials ? conns?.find((c) => c.provider === p.provider && c.status === 'NOT_CONNECTED' && !c.externalAccountId) ?? null : null;
+      created ??= await api<Connection & { webhook: { path: string; secret: string } }>('/integrations/connections', 'POST', { provider: p.provider, label });
       setSel(created.id); load();
       await api(`/integrations/connections/${created.id}/config`, 'PUT', { warehouseId });
       if (credentials) {
@@ -125,8 +127,8 @@ export default function IntegracoesPage() {
       const r = await api<{ authorizationUrl: string }>(`/integrations/connections/${created.id}/authorize`, 'POST');
       window.location.href = r.authorizationUrl;
     } catch (e) {
-      if (created) setSecret(created.webhook);
-      setError(`${(e as Error).message}${created ? ' A conexão foi criada; corrija o problema e use "Autorizar" em Gerenciar.' : ''}`);
+      if (created?.webhook && !credentials) setSecret(created.webhook);
+      setError(`${(e as Error).message}${created ? ' A conexão foi criada; corrija o problema e tente de novo.' : ''}`);
       load();
     }
   }
@@ -165,10 +167,15 @@ export default function IntegracoesPage() {
   const meta = (p: string) => providers.find((x) => x.provider === p);
   const current = conns?.find((c) => c.id === sel);
   const isHub = current?.provider === 'LOJEXA';
+  const shown = conns?.filter((c) => c.status !== 'DISCONNECTED');
+  const channelOf = (c: Connection) => {
+    const stores = (c.config.hubInfo as { stores?: HubStore[] } | undefined)?.stores ?? [];
+    return c.provider === 'LOJEXA' && stores.length ? [...new Set(stores.map((s) => marketplaceName(s.marketplace)))].join(', ') : meta(c.provider)?.displayName ?? c.provider;
+  };
 
   return (
     <>
-      <MarketplacesHeader description="Conecte cada conta de marketplace da empresa. As credenciais ficam cifradas no servidor e nunca voltam para o navegador." />
+      <MarketplacesHeader description="A LOJEXA liga o ERP a todos os seus marketplaces com uma chave só. As credenciais ficam cifradas no servidor e nunca voltam para o navegador." />
       {error && <Alert kind="error">{error}</Alert>}
       {ok && <Alert kind="ok">{ok}</Alert>}
       {secret && (
@@ -179,18 +186,18 @@ export default function IntegracoesPage() {
         </div>
       )}
 
-      <ChannelGallery providers={providers} warehouses={whs} manage={manage} onConnect={connect} />
+      <LojexaCard provider={meta('LOJEXA')} accounts={shown?.filter((c) => c.provider === 'LOJEXA') ?? []} warehouses={whs} manage={manage} onConnect={connect} />
 
       <section className="card" style={{ marginBottom: 16 }}>
         <h2>Conexões</h2>
         <div className="table-wrap"><table>
-          <thead><tr><th>Conexão</th><th>Canal</th><th>Situação</th><th>Última sincronização</th><th>Fila</th><th /></tr></thead>
+          <thead><tr><th>Conexão</th><th>Marketplaces</th><th>Situação</th><th>Última sincronização</th><th>Fila</th><th /></tr></thead>
           <tbody>
             {!conns && !error && <tr><td colSpan={6}><Skeleton rows={3} /></td></tr>}
-            {conns?.length === 0 && <tr><td colSpan={6} className="empty">Nenhum canal conectado. Adicione uma conexão acima para começar.</td></tr>}
-            {conns?.map((c) => (
+            {shown?.length === 0 && <tr><td colSpan={6} className="empty">Nenhuma conta conectada. Clique em “Conectar” acima para começar.</td></tr>}
+            {shown?.map((c) => (
               <tr key={c.id} style={c.id === sel ? { background: 'var(--surface-2)' } : undefined}>
-                <td>{c.label}</td><td>{meta(c.provider)?.displayName ?? c.provider}</td>
+                <td>{c.label}</td><td>{channelOf(c)}</td>
                 <td><span className={`badge ${STATUS[c.status][1]}`}>{STATUS[c.status][0]}</span></td>
                 <td>{c.lastSyncAt ? new Date(c.lastSyncAt).toLocaleString('pt-BR') : '—'}</td>
                 <td>{c.queuedJobs} na fila{c.failedJobs > 0 && <span className="badge warn" style={{ marginLeft: 6 }}>{c.failedJobs} com falha</span>}</td>
@@ -201,7 +208,7 @@ export default function IntegracoesPage() {
         </table></div>
       </section>
 
-      {current && ov && (
+      {current && current.status !== 'DISCONNECTED' && ov && (
         <section className="card">
           <div className="row" style={{ justifyContent: 'space-between' }}>
             <h2>{current.label} {current.externalAccountId && <span className="muted" style={{ fontWeight: 400, fontSize: '0.9rem' }}>· conta {current.externalAccountId} </span>}<span className={`badge ${STATUS[current.status][1]}`}>{STATUS[current.status][0]}</span></h2>
