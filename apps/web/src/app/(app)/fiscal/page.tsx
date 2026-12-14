@@ -8,6 +8,7 @@ import { brl } from '@/lib/format';
 import { useUi, PageHeader, Alert, Skeleton } from '@/components/ui';
 import { formatAccessKey, formatCnpj } from '@/lib/format';
 import { useSession } from '@/lib/session';
+import { XmlMailboxCard } from './xml-mailbox-card';
 import { ProviderCard } from './provider-card';
 import { EventsPanel } from './events-panel';
 import { buildStateRules } from './state-rules';
@@ -164,6 +165,7 @@ function ConfigTab({ act, can }: TabProps) {
           </section>
           <ProviderCard establishmentId={sel} uf={view.establishment.state} manage={manage} onChange={reload} />
           <CoverageCard />
+          <XmlMailboxCard manage={manage} canImport={can('fiscal.import')} />
           <section className="card">
             <h2>Questões de configuração</h2>
             <ul>{view.setupQuestions.map((q) => <li key={q}>{q}</li>)}</ul>

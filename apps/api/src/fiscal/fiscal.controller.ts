@@ -10,6 +10,7 @@ import { coverage } from './sefaz/registry';
 import { schemaManifest } from './sefaz/xsd';
 import { FiscalConfigService } from './fiscal-config.service';
 import { FiscalInboundService } from './fiscal-inbound.service';
+import { XmlMailboxService } from './xml-mailbox.service';
 import { FiscalOutgoingService } from './fiscal-outgoing.service';
 import { TaxRulesService } from './tax-rules.service';
 
@@ -22,6 +23,15 @@ class ConfigDto {
   @IsOptional() @IsString() @MaxLength(2000) notes?: string;
 }
 class NextNumberDto { @IsIn(['55', '65']) model: '55' | '65'; @IsInt() @Min(1) @Max(999_999_999) nextNumber: number; }
+class MailboxDto {
+  @IsBoolean() enabled: boolean;
+  @IsString() @Length(3, 200) host: string;
+  @Type(() => Number) @IsInt() @Min(1) @Max(65535) port: number;
+  @IsBoolean() secure: boolean;
+  @IsString() @Length(3, 200) user: string;
+  @IsOptional() @IsString() @MaxLength(300) password?: string;
+  @IsOptional() @IsString() @MaxLength(200) folder?: string;
+}
 class ReasonDto { @IsString() @Length(3, 300) reason: string; }
 class CertDto {
   @IsString() @MaxLength(400_000) pfxBase64: string;
@@ -121,6 +131,7 @@ export class FiscalController {
     private readonly inbound: FiscalInboundService,
     private readonly rules: TaxRulesService,
     private readonly outgoing: FiscalOutgoingService,
+    private readonly mailbox: XmlMailboxService,
   ) {}
 
   // configuração, assistente e certificado
@@ -266,6 +277,18 @@ export class FiscalController {
     res.setHeader('Content-Disposition', `${q.kind === 'xml' ? 'attachment' : 'inline'}; filename="${f.name}"`);
     res.send(f.content);
   }
+
+  @Get('xml-mailbox') @RequirePermissions('fiscal.view')
+  mailboxGet(@CurrentAuth() ctx: AuthContext) { return this.mailbox.get(ctx); }
+
+  @Put('xml-mailbox') @RequirePermissions('fiscal.manage')
+  mailboxSave(@CurrentAuth() ctx: AuthContext, @Body() dto: MailboxDto) { return this.mailbox.save(ctx, dto); }
+
+  @Post('xml-mailbox/test') @HttpCode(200) @RequirePermissions('fiscal.manage')
+  mailboxTest(@CurrentAuth() ctx: AuthContext) { return this.mailbox.test(ctx); }
+
+  @Post('xml-mailbox/run') @HttpCode(200) @RequirePermissions('fiscal.import')
+  mailboxRun(@CurrentAuth() ctx: AuthContext) { return this.mailbox.runNow(ctx); }
 
   @Post('outgoing/:id/verify-external') @HttpCode(200) @RequirePermissions('fiscal.view')
   verifyExternal(@CurrentAuth() ctx: AuthContext, @Param('id', ParseUUIDPipe) id: string) { return this.outgoing.verifyExternal(ctx, id); }

@@ -52,6 +52,7 @@ import { RecoveryService } from './auth/recovery.service';
 import { InvitesController, InvitesService } from './users/invites';
 import { FiscalInboundService } from './fiscal/fiscal-inbound.service';
 import { FiscalOutgoingService } from './fiscal/fiscal-outgoing.service';
+import { XmlMailboxService, XmlMailboxWorker } from './fiscal/xml-mailbox.service';
 import { FISCAL_PROVIDER } from './fiscal/fiscal-provider';
 import { FiscalProviderRouter, ProviderContextService } from './fiscal/fiscal-provider.router';
 import { IbgeService } from './fiscal/sefaz/ibge';
@@ -138,6 +139,8 @@ class HealthController {
     FiscalConfigService,
     FiscalInboundService,
     FiscalOutgoingService,
+    XmlMailboxService,
+    XmlMailboxWorker,
     MdfeService,
     Mailer,
     Geocoder,
