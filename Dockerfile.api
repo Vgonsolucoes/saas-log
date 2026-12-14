@@ -6,7 +6,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends openssl postgre
 COPY package.json package-lock.json ./
 COPY apps/api/package.json apps/api/
 # Instala também as ferramentas de desenvolvimento (tsx/prisma): o início do container roda as migrações com elas.
-RUN npm ci -w apps/api --include-workspace-root --include=dev
+# A rede do servidor de build às vezes corta o download (ECONNRESET no npm ou no binário do Prisma): o npm insiste mais em cada pacote
+# e, se mesmo assim falhar, a instalação inteira é repetida até 3 vezes antes de desistir.
+RUN npm config set fetch-retries 6 && npm config set fetch-retry-mintimeout 20000 && npm config set fetch-retry-maxtimeout 120000 \
+ && for i in 1 2 3; do npm ci -w apps/api --include-workspace-root --include=dev && exit 0; echo "npm ci falhou (tentativa $i de 3), repetindo em 15s"; sleep 15; done; exit 1
 COPY apps/api apps/api
 RUN npx -w apps/api prisma generate && npm run build -w apps/api && chown -R node:node /app
 USER node

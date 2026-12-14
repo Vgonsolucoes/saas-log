@@ -4,7 +4,10 @@ ENV NODE_ENV=production
 WORKDIR /app
 COPY package.json package-lock.json ./
 COPY apps/web/package.json apps/web/
-RUN npm ci -w apps/web --include-workspace-root --include=dev
+# A rede do servidor de build às vezes corta o download (ECONNRESET no npm ou no binário do Prisma): o npm insiste mais em cada pacote
+# e, se mesmo assim falhar, a instalação inteira é repetida até 3 vezes antes de desistir.
+RUN npm config set fetch-retries 6 && npm config set fetch-retry-mintimeout 20000 && npm config set fetch-retry-maxtimeout 120000 \
+ && for i in 1 2 3; do npm ci -w apps/web --include-workspace-root --include=dev && exit 0; echo "npm ci falhou (tentativa $i de 3), repetindo em 15s"; sleep 15; done; exit 1
 COPY apps/web apps/web
 # Endereço interno da API (o Next.js grava no build para onde encaminhar /api). Sobrescreva com --build-arg / "Build args" do Easypanel.
 ARG API_URL=http://api:3001
