@@ -2,6 +2,8 @@
 
 **Estado:** infraestrutura concluída e testada (Fase 4). **Mercado Livre (Fase 5):** autorização OAuth, validação, renovação de token, importação de pedidos (reconciliação + notificações) e vínculo com produtos estão **implementados e testados contra um servidor SIMULADO — nunca contra a API real**. Por isso a matriz marca esses itens como `IMPLEMENTED_UNVERIFIED`, não `SUPPORTED`. Shopee tem autorização, renovação, pedidos, catálogo, preço e estoque implementados. A configuração e os limites da Shopee estão em [SHOPEE.md](SHOPEE.md).
 
+**LOJEXA (Shopee, TikTok Shop e outras por uma chave só):** ver [LOJEXA.md](LOJEXA.md), com a tabela do que a API permite.
+
 ## O que existe
 | Peça | Onde | Observações |
 |---|---|---|

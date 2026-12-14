@@ -7,7 +7,7 @@ import { AuditService } from '../audit/audit.service';
 import { AuthContext } from '../common/auth';
 import { getConfig } from '../config/app.config';
 import { PrismaService } from '../prisma/prisma.service';
-import { ConnectionContext, Connector, ErrorCode, fail, okResult, OpResult } from './connector';
+import { ConnectionContext, Connector, ErrorCode, fail, HubInfo, okResult, OpResult } from './connector';
 import { CryptoService, redactSecrets } from './crypto.service';
 import { JobQueue } from './job-queue';
 import { ConnectorRegistry } from './providers';
@@ -29,6 +29,18 @@ export interface ConnectionConfig {
   initialImportDays?: number;
   cancellationPolicy?: 'RELEASE_RESERVATION' | 'MANUAL_REVIEW';
   sandbox?: Record<string, unknown>;
+  /** Hub: armazém de lá que recebe o saldo (vazio = o padrão da conta). */
+  hubWarehouse?: string;
+  /** Hub: importa também os pedidos criados no próprio hub (balcão, loja própria). */
+  hubOwnOrders?: boolean;
+  /** Hub: dá baixa no ERP quando o canal informa o envio. Ligado por padrão. */
+  autoShip?: boolean;
+  /** Hub: associa sozinho anúncio e produto de SKU idêntico. Ligado por padrão. */
+  autoLinkSku?: boolean;
+  /** Preenchidos pelo sistema. */
+  hubInfo?: HubInfo;
+  stockCutoverAt?: string;
+  lastScanAt?: string;
 }
 
 const HTTP_BY_CODE: Record<ErrorCode, HttpStatus> = {
@@ -187,6 +199,14 @@ export class ConnectionsService {
       if (rest.sandbox && c.provider !== 'SANDBOX') throw new BadRequestException('Opção disponível apenas no conector Sandbox.');
       if (warehouseId && !(await tx.warehouse.findFirst({ where: { id: warehouseId, tenantId: ctx.tenantId!, active: true } }))) throw new BadRequestException('Depósito inválido ou inativo.');
       const config = { ...(c.config as ConnectionConfig), ...rest };
+      const hub = this.registry.get(c.provider)?.info.category === 'HUB';
+      if (!hub && (rest.reconcileMinutes ?? 5) < 5) throw new BadRequestException('O intervalo mínimo deste canal é de 5 minutos.');
+      if (hub) {
+        if (rest.priceSync) throw new BadRequestException('Este canal não recebe preços pela API: altere o preço no painel dele.');
+        if (config.stockSync && config.orderImport === false) throw new BadRequestException('Para enviar o estoque é preciso importar os pedidos: sem conhecer as vendas, o ERP devolveria ao ar produtos já vendidos.');
+        if (config.stockSync && config.hubInfo && !config.hubInfo.scopes.includes('write:stock')) throw new BadRequestException('A chave conectada não permite gravar estoque. Crie na LOJEXA uma chave com write:stock e conecte de novo.');
+        if (rest.hubWarehouse && config.hubInfo && !config.hubInfo.warehouses.some((w) => w.id === rest.hubWarehouse)) throw new BadRequestException('Armazém inexistente na conta conectada.');
+      }
       const next: Prisma.MarketplaceConnectionUncheckedUpdateInput = { config: config as Prisma.InputJsonValue };
       if (warehouseId) next.warehouseId = warehouseId;
       const merged = { ...c, warehouseId: warehouseId ?? c.warehouseId };
@@ -264,6 +284,10 @@ export class ConnectionsService {
     const r = await connector.authorizeWithCredentials(this.context(ctx.tenantId!, conn as unknown as MarketplaceConnection, null), fields);
     await this.writeLog(ctx.tenantId!, id, 'authorizeWithCredentials', r, Date.now() - started);
     if (!r.ok) throwFor(r);
+    const before = conn.externalAccountId ?? (conn.config as { lastExternalAccountId?: string }).lastExternalAccountId;
+    if (this.isHub(conn.provider) && before && before !== r.data.externalAccountId) {
+      throw new ConflictException(`Esta chave é de outra conta (${r.data.externalAccountId}); a conexão é de ${before}. Para a outra conta, crie uma conexão nova.`);
+    }
     try {
       await this.prisma.withContext(ctx, async (tx) => {
         await tx.marketplaceConnection.update({
@@ -345,7 +369,7 @@ export class ConnectionsService {
     if (!r.ok) throwFor(r);
     await this.prisma.withContext(ctx, async (tx) => {
       const cur = await this.load(tx, ctx, id);
-      const data: Prisma.MarketplaceConnectionUncheckedUpdateInput = { testedAt: new Date(), lastError: null, externalAccountId: r.data.externalAccountId ?? cur.externalAccountId };
+      const data: Prisma.MarketplaceConnectionUncheckedUpdateInput = { testedAt: new Date(), lastError: null, externalAccountId: r.data.externalAccountId ?? cur.externalAccountId, ...(r.data.hubInfo ? { config: { ...(cur.config as object), hubInfo: r.data.hubInfo } as unknown as Prisma.InputJsonValue } : {}) };
       if (!['ACTIVE', 'PAUSED'].includes(cur.status)) data.status = settledStatus({ ...cur, testedAt: new Date() });
       await tx.marketplaceConnection.update({ where: { id }, data });
       await this.audit.record(tx, ctx, { action: 'integration.tested', entity: 'marketplace_connection', entityId: id });
@@ -365,7 +389,17 @@ export class ConnectionsService {
       if (!c.testedAt) missing.push('executar o teste de conexão com sucesso');
       if (!c.warehouseId) missing.push('definir o depósito de origem');
       if (missing.length) throw new ConflictException({ message: `Pendências para ativar: ${missing.join('; ')}.`, missing });
-      await tx.marketplaceConnection.update({ where: { id }, data: { status: 'ACTIVE', lastError: null } });
+      const hub = this.registry.get(c.provider)?.info.category === 'HUB';
+      const config = c.config as ConnectionConfig;
+      // Marco do controle de estoque: o que foi enviado antes dele já não está no saldo do ERP. Só é definido uma vez; a mesma conta
+      // reconectada herda o marco anterior, para que as vendas feitas no intervalo também sejam baixadas.
+      if (hub && !config.stockCutoverAt) {
+        const before = await tx.marketplaceConnection.findMany({ where: { tenantId: ctx.tenantId!, provider: c.provider, NOT: { id } }, select: { config: true } });
+        const inherited = before.map((b) => b.config as ConnectionConfig & { lastExternalAccountId?: string }).filter((b) => b.stockCutoverAt && b.lastExternalAccountId === c.externalAccountId).map((b) => b.stockCutoverAt!).sort()[0];
+        config.stockCutoverAt = inherited ?? new Date().toISOString();
+      }
+      await tx.marketplaceConnection.update({ where: { id }, data: { status: 'ACTIVE', lastError: null, config: config as Prisma.InputJsonValue } });
+      if (hub) await this.queue.enqueue(tx, ctx.tenantId!, { type: 'channel.scan', connectionId: id, idempotencyKey: `scan-activate:${id}:${Math.floor(Date.now() / 60_000)}` });
       // Notificações recebidas enquanto estava pausada voltam à fila.
       const pending = await tx.webhookEvent.findMany({ where: { tenantId: ctx.tenantId!, connectionId: id, status: 'RECEIVED' }, select: { id: true } });
       for (const ev of pending) await this.queue.enqueue(tx, ctx.tenantId!, { type: 'webhook.process', connectionId: id, payload: { eventId: ev.id }, idempotencyKey: `wh:${ev.id}:resume:${Date.now()}` });
@@ -408,12 +442,24 @@ export class ConnectionsService {
     return this.prisma.withContext({ tenantId }, async (tx) => (await tx.marketplaceConnection.findFirst({ where: { id, tenantId }, select: { status: true } }))?.status ?? null);
   }
 
+  async providerOf(tenantId: string, id: string): Promise<string | null> {
+    return this.prisma.withContext({ tenantId }, async (tx) => (await tx.marketplaceConnection.findFirst({ where: { id, tenantId }, select: { provider: true } }))?.provider ?? null);
+  }
+
   async lastSync(tenantId: string, id: string): Promise<Date | null> {
     return this.prisma.withContext({ tenantId }, async (tx) => (await tx.marketplaceConnection.findFirst({ where: { id, tenantId }, select: { lastSyncAt: true } }))?.lastSyncAt ?? null);
   }
 
   async configOf(tenantId: string, id: string): Promise<Record<string, unknown>> {
     return this.prisma.withContext({ tenantId }, async (tx) => ((await tx.marketplaceConnection.findFirst({ where: { id, tenantId }, select: { config: true } }))?.config as Record<string, unknown>) ?? {});
+  }
+
+  isHub(provider: string) { return this.registry.get(provider)?.info.category === 'HUB'; }
+  supports(provider: string, op: 'readInventory' | 'fetchListingLinks' | 'fetchOrder') { return typeof this.registry.get(provider)?.[op] === 'function'; }
+
+  /** Grava campos do sistema na configuração sem sobrescrever o que o usuário estiver salvando ao mesmo tempo. */
+  async patchConfig(tenantId: string, id: string, patch: Partial<ConnectionConfig>) {
+    await this.prisma.withContext({ tenantId }, (tx) => tx.$executeRaw`UPDATE marketplace_connections SET config = config || ${JSON.stringify(patch)}::jsonb WHERE id = ${id}::uuid AND tenant_id = ${tenantId}::uuid`);
   }
 
   async touchSync(tenantId: string, id: string, at?: Date) {

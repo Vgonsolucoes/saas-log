@@ -15,7 +15,7 @@ const BRANDS: Record<string, Brand> = {
   SHOPIFY: { icon: siShopify }, WOOCOMMERCE: { icon: siWoocommerce }, VTEX: { icon: siVtex },
   MERCADO_LIVRE: { bg: '#FFE600', fg: '#2D3277', text: 'ML' }, AMAZON: { bg: '#232F3E', fg: '#FF9900', text: 'a' }, MAGALU: { bg: '#0086FF', fg: '#FFFFFF', text: 'M' },
   AMERICANAS: { bg: '#E60014', fg: '#FFFFFF', text: 'A' }, CASAS_BAHIA: { bg: '#0A4EA3', fg: '#FFFFFF', text: 'CB' }, OLX: { bg: '#6E0AD6', fg: '#FFFFFF', text: 'OLX' },
-  WALMART: { bg: '#0071CE', fg: '#FFFFFF', text: 'W' }, BLING: { bg: '#3FA535', fg: '#FFFFFF', text: 'B' },
+  WALMART: { bg: '#0071CE', fg: '#FFFFFF', text: 'W' }, LOJEXA: { bg: '#111827', fg: '#FFFFFF', text: 'LX' }, BLING: { bg: '#3FA535', fg: '#FFFFFF', text: 'B' },
 };
 
 let officialCache: Promise<Record<string, string>> | null = null;

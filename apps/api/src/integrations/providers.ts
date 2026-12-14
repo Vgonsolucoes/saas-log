@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { getConfig } from '../config/app.config';
 import { PLANNED_CHANNELS, PlannedConnector } from './catalog';
 import { AmazonConnector } from './amazon.connector';
+import { LojexaConnector } from './lojexa.connector';
 import { MagaluConnector } from './magalu.connector';
 import { MercadoLivreConnector } from './mercado-livre.connector';
 import { ShopeeConnector } from './shopee.connector';
@@ -129,7 +130,7 @@ export class ConnectorRegistry {
   private readonly map = new Map<string, Connector>();
 
   constructor() {
-    for (const c of [new MercadoLivreConnector(), new MagaluConnector(), new AmazonConnector(), new ShopeeConnector(), new TikTokConnector(), ...PLANNED_CHANNELS.map((i) => new PlannedConnector(i))]) this.map.set(c.info.provider, c);
+    for (const c of [new MercadoLivreConnector(), new MagaluConnector(), new AmazonConnector(), new ShopeeConnector(), new TikTokConnector(), new LojexaConnector(), ...PLANNED_CHANNELS.map((i) => new PlannedConnector(i))]) this.map.set(c.info.provider, c);
     if (getConfig().sandboxConnector) this.map.set('SANDBOX', new SandboxConnector());
   }
 

@@ -104,7 +104,7 @@ describe('Fase 4 — central de integrações, fila, webhooks e credenciais', ()
       expect(real.length).toBeGreaterThanOrEqual(20);
       expect(new Set(real.map((x) => x.provider)).size).toBe(real.length);
       expect(new Set(real.map((x) => x.category))).toEqual(new Set(['MARKETPLACE', 'STORE_PLATFORM', 'HUB']));
-      for (const c of real.filter((x) => !['MERCADO_LIVRE', 'MAGALU', 'AMAZON', 'SHOPEE', 'TIKTOK_SHOP'].includes(x.provider))) {
+      for (const c of real.filter((x) => !['MERCADO_LIVRE', 'MAGALU', 'AMAZON', 'SHOPEE', 'TIKTOK_SHOP', 'LOJEXA'].includes(x.provider))) {
         expect(Object.values(c.capabilities)).toEqual(Array(8).fill('PLANNED'));
         expect(c.docsUrl === '' || /^https:/.test(c.docsUrl)).toBe(true);
         expect(c.notes).toBeTruthy();
@@ -113,6 +113,8 @@ describe('Fase 4 — central de integrações, fila, webhooks e credenciais', ()
       const ml = list.find((x) => x.provider === 'MERCADO_LIVRE');
       expect(ml.capabilities).toMatchObject({ authorization: 'IMPLEMENTED_UNVERIFIED', orders: 'IMPLEMENTED_UNVERIFIED', webhooks: 'IMPLEMENTED_UNVERIFIED', publishing: 'PLANNED', price: 'PLANNED', inventory: 'PLANNED' });
       expect(Object.values(ml.capabilities)).not.toContain('SUPPORTED'); // nada validado com conta real
+      // a API da LOJEXA lê pedidos e catálogo e ajusta saldo; não publica, não altera preço e não avisa mudanças
+      expect(list.find((x) => x.provider === 'LOJEXA').capabilities).toEqual({ authorization: 'IMPLEMENTED_UNVERIFIED', orders: 'IMPLEMENTED_UNVERIFIED', catalog: 'IMPLEMENTED_UNVERIFIED', inventory: 'IMPLEMENTED_UNVERIFIED', publishing: 'UNSUPPORTED', price: 'UNSUPPORTED', shipments: 'UNSUPPORTED', webhooks: 'UNSUPPORTED' });
       expect(list.find((x) => x.provider === 'SHOPEE').capabilities).toMatchObject({
         authorization: 'IMPLEMENTED_UNVERIFIED', orders: 'IMPLEMENTED_UNVERIFIED', catalog: 'IMPLEMENTED_UNVERIFIED',
         price: 'IMPLEMENTED_UNVERIFIED', inventory: 'IMPLEMENTED_UNVERIFIED', publishing: 'PLANNED', webhooks: 'PLANNED',

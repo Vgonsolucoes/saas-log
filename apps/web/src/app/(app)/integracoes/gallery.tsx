@@ -43,7 +43,9 @@ export function ChannelGallery({ providers, warehouses, manage, onConnect }: {
     const own = p.credentialFields ?? [];
     const r = await ui.form({
       title: `Conectar ${p.displayName}`, confirmLabel: own.length ? 'Conectar e testar' : 'Continuar para o canal',
-      message: own.length
+      message: p.authType === 'API_KEY' && own.length
+        ? <>Informe a chave criada no painel do {p.displayName}. Ela é conferida agora, fica guardada cifrada e nunca volta para a tela. Nada muda nos seus anúncios até você ligar o envio de estoque.</>
+        : own.length
         ? <>O {p.displayName} usa <strong>autorização própria</strong>: crie um aplicativo privado na sua conta do canal e informe as credenciais dele. Elas ficam guardadas cifradas e nunca voltam para a tela. Veja os passos em “Ver detalhes”.</>
         : <>Você será levado ao {p.displayName} para autorizar o acesso à sua conta. Depois volta aqui e o teste de conexão roda sozinho.</>,
       fields: [

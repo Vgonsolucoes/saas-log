@@ -56,6 +56,7 @@ const SECRET_PATTERNS: [RegExp, string][] = [
   [/((?:access|refresh)_?token["']?\s*[=:]\s*["']?)[A-Za-z0-9._~+/=-]{6,}/gi, '$1[REDACTED]'],
   [/((?:client_?secret|secret|password|senha|api_?key|signature|sign)["']?\s*[=:]\s*["']?)[^\s&"',]{4,}/gi, '$1[REDACTED]'],
   [/(code=)[^&\s]+/gi, '$1[REDACTED]'],
+  [/lj_live_[^\s"'&]+/g, 'lj_live_***'],
 ];
 
 /** Remove tokens/segredos de textos livres (mensagens de erro, URLs) antes de logar ou devolver ao navegador. */

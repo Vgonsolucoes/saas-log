@@ -314,7 +314,7 @@ describe('Fase 7 — financeiro, conciliações, fluxo de caixa, DRE, relatório
       const ext1 = `ML-${uid()}`;
       const ext2 = `ML-${uid()}`;
       for (const [ext, id] of [[ext1, o1.id], [ext2, o2.id]]) {
-        await admin.$executeRaw`INSERT INTO external_orders (id, tenant_id, connection_id, external_id, status, sales_order_id, payload, updated_at) VALUES (gen_random_uuid(), ${A.tenantId}::uuid, ${conn}::uuid, ${ext}, 'IMPORTED', ${id}::uuid, '{}'::jsonb, now())`;
+        await admin.$executeRaw`INSERT INTO external_orders (id, tenant_id, connection_id, external_id, marketplace, order_number, status, sales_order_id, payload, updated_at) VALUES (gen_random_uuid(), ${A.tenantId}::uuid, ${conn}::uuid, ${ext}, 'MERCADO_LIVRE', ${ext}, 'IMPORTED', ${id}::uuid, '{}'::jsonb, now())`;
       }
       const csv = [
         'pedido;bruto;comissao;tarifa_fixa;frete;liquido;data_recebimento',

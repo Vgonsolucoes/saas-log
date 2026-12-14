@@ -77,6 +77,11 @@ export class ChannelProductsService {
     return { ...sum, nextCursor: cur ?? null };
   }
 
+  /** Uma página lida do canal (usada pela leitura manual e pela leitura em segundo plano dos hubs). */
+  savePage(tenantId: string, connectionId: string, products: ExternalProduct[]) {
+    return this.prisma.withContext({ tenantId }, async (tx) => { for (const p of products) await this.upsertItem(tx, tenantId, connectionId, p); }, 60_000);
+  }
+
   private async upsertItem(tx: Tx, tenantId: string, connectionId: string, p: ExternalProduct) {
     const existing = await tx.channelItem.findUnique({ where: { connectionId_externalId: { connectionId, externalId: p.externalId } } });
     const listing = await tx.channelListing.findFirst({ where: { connectionId, externalItemId: p.externalId }, select: { productId: true } });

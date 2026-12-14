@@ -76,6 +76,35 @@ export interface ExternalOrderItem {
   title?: string;
   quantity: number;
   unitPrice: number;
+  /** Anúncio e variação no marketplace de origem (hubs): permite achar o fator de quantidade do anúncio. */
+  listingId?: string | null;
+  variationId?: string | null;
+}
+
+/** Etapa do pedido no canal, comum a todos os marketplaces que chegam por um hub. */
+export type OrderStage = 'UNPAID' | 'PAID' | 'SHIPPED' | 'DELIVERED' | 'CANCEL_REQUESTED' | 'CANCELLED' | 'RETURN';
+
+/** O que um hub (um integrador que reúne vários marketplaces) informa além do pedido básico. */
+export interface ExternalOrderDetails {
+  /** Marketplace de origem, no mesmo vocabulário dos conectores diretos (SHOPEE, TIKTOK_SHOP, MERCADO_LIVRE...). */
+  marketplace: string;
+  /** Número do pedido no marketplace: com a empresa e o marketplace, forma a chave única do pedido. */
+  number: string;
+  stage: OrderStage;
+  channelStatus: string;
+  statusLabel?: string;
+  hubId?: string;
+  storeId?: string;
+  storeName?: string;
+  paidAt?: string;
+  shippedAt?: string;
+  updatedAt?: string;
+  shippingFee?: number;
+  discount?: number;
+  carrier?: string;
+  tracking?: string;
+  cancelReason?: string;
+  buyerLabel?: string;
 }
 
 /** Pedido normalizado de um canal. O campo status usa o vocabulário do canal; o importador decide o que fazer. */
@@ -86,7 +115,54 @@ export interface ExternalOrder {
   total?: number;
   buyer?: { id: string; nickname?: string; name?: string };
   items?: ExternalOrderItem[];
+  details?: ExternalOrderDetails;
   raw?: unknown;
+}
+
+/** Ligação de um SKU do hub com um anúncio de uma loja de marketplace. */
+export interface ExternalListingLink {
+  externalId: string;
+  itemExternalId: string;
+  marketplace: string;
+  storeId?: string;
+  storeName?: string;
+  listingId?: string;
+  variationId?: string;
+  listingSku?: string;
+  /** Unidades do SKU por unidade vendida no anúncio (pacote com 3 = 3). */
+  quantityFactor: number;
+}
+
+/** Estoque de um SKU no hub, no armazém sincronizado. */
+export interface RemoteStock {
+  externalId: string;
+  active: boolean;
+  isKit: boolean;
+  available: number;
+  onHand: number;
+  reserved: number;
+  /** Avariado + alocado + estoque de segurança do próprio hub: fica fora do disponível. */
+  otherHeld: number;
+  stores: { marketplace: string; storeId?: string; storeName?: string; pushEnabled: boolean }[];
+}
+
+export interface InventorySetResult {
+  externalId: string;
+  ok: boolean;
+  /** Recusa que se resolve lendo de novo e repetindo (o saldo mudou no meio). */
+  retry?: boolean;
+  blocked?: boolean;
+  message?: string;
+  after?: { onHand: number; available: number };
+  stores?: { marketplace: string; storeId?: string; storeName?: string; push: string }[];
+}
+
+/** Dados da conta no hub, sem nada sigiloso (podem ir para a tela). */
+export interface HubInfo {
+  account: string;
+  scopes: string[];
+  warehouses: { id: string; code: string | null; name: string | null; isDefault: boolean }[];
+  stores: { marketplace: string; storeId: string; name: string; status: string; pushEnabled: boolean; warehouseId: string | null }[];
 }
 
 /** Produto/anúncio normalizado de um canal (leitura). Campos ausentes no canal ficam indefinidos — nada é inventado. */
@@ -144,7 +220,7 @@ export interface Connector {
   completeAuthorization(ctx: ConnectionContext, p: { code: string; redirectUri: string; state: string; shopId?: string; sellerId?: string }): Promise<OpResult<Credentials>>;
   /** Autorização própria (opcional): confere as credenciais informadas pelo usuário e devolve o que será guardado cifrado. */
   authorizeWithCredentials?(ctx: ConnectionContext, fields: Record<string, string>): Promise<OpResult<Credentials>>;
-  validateConnection(ctx: ConnectionContext): Promise<OpResult<{ externalAccountId?: string }>>;
+  validateConnection(ctx: ConnectionContext): Promise<OpResult<{ externalAccountId?: string; hubInfo?: HubInfo }>>;
   refreshAuthorization(ctx: ConnectionContext): Promise<OpResult<Credentials>>;
   revokeAuthorization(ctx: ConnectionContext): Promise<OpResult<null>>;
 
@@ -161,6 +237,15 @@ export interface Connector {
   updateInventory(ctx: ConnectionContext, p: { externalId: string; quantity: number }): Promise<OpResult<null>>;
   cancelListing(ctx: ConnectionContext, p: { externalId: string }): Promise<OpResult<null>>;
   getShipment(ctx: ConnectionContext, p: { externalOrderId: string }): Promise<OpResult<unknown>>;
+
+  // hubs (opcional): reúnem vários marketplaces sob um estoque só
+  /** Um pedido no estado atual do canal. */
+  fetchOrder?(ctx: ConnectionContext, p: { hubId: string }): Promise<OpResult<ExternalOrder | null>>;
+  fetchListingLinks?(ctx: ConnectionContext, p: { cursor?: string }): Promise<OpResult<{ links: ExternalListingLink[]; nextCursor?: string }>>;
+  /** Lê até 100 SKUs; os que não existem no hub ficam fora da resposta. */
+  readInventory?(ctx: ConnectionContext, p: { externalIds: string[] }): Promise<OpResult<RemoteStock[]>>;
+  /** Grava o saldo físico só se ele ainda for `expectedOnHand`: uma venda feita no meio nunca é atropelada. */
+  setInventory?(ctx: ConnectionContext, p: { items: { externalId: string; onHand: number; expectedOnHand: number }[]; idempotencyKey: string }): Promise<OpResult<InventorySetResult[]>>;
 
   // notificações
   verifyWebhook(p: { rawBody: Buffer; headers: Record<string, string | string[] | undefined>; secret: string }): boolean;
@@ -182,7 +267,7 @@ export abstract class BaseConnector implements Connector {
 
   authorizeConnection(_c: ConnectionContext, _p: { redirectUri: string; state: string }): Promise<OpResult<{ authorizationUrl: string }>> { return Promise.resolve(this.notImplemented('authorizeConnection')); }
   completeAuthorization(_c: ConnectionContext, _p: { code: string; redirectUri: string; state: string }): Promise<OpResult<Credentials>> { return Promise.resolve(this.notImplemented('completeAuthorization')); }
-  validateConnection(_c: ConnectionContext): Promise<OpResult<{ externalAccountId?: string }>> { return Promise.resolve(this.notImplemented('validateConnection')); }
+  validateConnection(_c: ConnectionContext): Promise<OpResult<{ externalAccountId?: string; hubInfo?: HubInfo }>> { return Promise.resolve(this.notImplemented('validateConnection')); }
   refreshAuthorization(_c: ConnectionContext): Promise<OpResult<Credentials>> { return Promise.resolve(this.notImplemented('refreshAuthorization')); }
   revokeAuthorization(_c: ConnectionContext): Promise<OpResult<null>> { return Promise.resolve(this.notImplemented('revokeAuthorization')); }
   fetchOrders(_c: ConnectionContext, _p: { since?: Date; cursor?: string }): Promise<OpResult<{ orders: ExternalOrder[]; nextCursor?: string }>> { return Promise.resolve(this.notImplemented('fetchOrders')); }

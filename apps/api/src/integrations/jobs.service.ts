@@ -10,6 +10,7 @@ import { ConnectionsService } from './connections.service';
 import { OpResult, RETRYABLE } from './connector';
 import { JobQueue } from './job-queue';
 import { ChannelCatalogService } from './channel-catalog.service';
+import { HubCatalogService } from './hub-catalog.service';
 import { ImportSummary, OrderImportService } from './order-import.service';
 
 type Tx = Prisma.TransactionClient;
@@ -47,9 +48,11 @@ export class JobWorker implements OnApplicationBootstrap, OnModuleDestroy {
     private readonly audit: AuditService,
     private readonly importer: OrderImportService,
     private readonly channels: ChannelCatalogService,
+    private readonly hub: HubCatalogService,
   ) {
     this.register('connection.reconcile', { automatic: true, safeToRetry: true, run: (j) => this.reconcile(j) });
-    this.register('channel.sync', { automatic: true, safeToRetry: true, run: (j) => this.channels.sync(j.tenant_id, j.connection_id!) });
+    this.register('channel.sync', { automatic: true, safeToRetry: true, run: (j) => this.channels.sync(j.tenant_id, j.connection_id!, Array.isArray(j.payload.productIds) ? (j.payload.productIds as string[]) : undefined) });
+    this.register('channel.scan', { automatic: true, safeToRetry: true, run: (j) => this.hub.scan(j.tenant_id, j.connection_id!, j.id, j.payload) });
     this.register('token.refresh', { automatic: true, safeToRetry: true, run: (j) => this.refreshToken(j) });
     this.register('webhook.process', { automatic: true, safeToRetry: true, run: (j) => this.processWebhook(j) });
   }
@@ -60,6 +63,7 @@ export class JobWorker implements OnApplicationBootstrap, OnModuleDestroy {
   onApplicationBootstrap() {
     if (!getConfig().workerEnabled) return;
     this.timers.push(setInterval(() => void this.runOnce().catch((e) => this.log.error(e)), 2000));
+    this.timers.push(setInterval(() => void this.notifyStockChanges().catch((e) => this.log.error(e)), 10_000));
     this.timers.push(setInterval(() => void this.schedule().catch((e) => this.log.error(e)), 30_000));
     this.log.log(`Worker ${this.workerId} iniciado`);
   }
@@ -81,18 +85,26 @@ export class JobWorker implements OnApplicationBootstrap, OnModuleDestroy {
     }
   }
 
+  /** Saldo que mudou (venda, entrada, ajuste, transferência, devolução) vira envio aos canais, só com os produtos afetados. */
+  async notifyStockChanges(): Promise<number> {
+    const [r] = await this.prisma.$queryRaw<{ n: number }[]>`SELECT enqueue_channel_stock_jobs(5000::int) AS n`;
+    return r.n;
+  }
+
   /** Reconciliação periódica: não depende de webhooks, recupera eventos perdidos. */
   async schedule(now = new Date()): Promise<number> {
-    const conns = await this.prisma.$queryRaw<{ tenant_id: string; id: string; config: Record<string, unknown>; token_expires_at: Date | null }[]>`SELECT tenant_id, id, config, token_expires_at FROM list_active_connections()`;
+    const conns = await this.prisma.$queryRaw<{ tenant_id: string; id: string; provider: string; config: Record<string, unknown>; token_expires_at: Date | null }[]>`SELECT tenant_id, id, provider, config, token_expires_at FROM list_active_connections()`;
     let n = 0;
     for (const c of conns) {
-      const every = Math.max(5, Number(c.config.reconcileMinutes ?? 15)) * 60_000;
+      const hub = this.connections.isHub(c.provider);
+      const every = Math.max(hub ? 2 : 5, Number(c.config.reconcileMinutes ?? (hub ? 5 : 15))) * 60_000;
       const bucket = Math.floor(now.getTime() / every);
       await this.prisma.withContext({ tenantId: c.tenant_id }, async (tx) => {
         if (c.config.orderImport !== false) {
           if ((await this.queue.enqueue(tx, c.tenant_id, { type: 'connection.reconcile', connectionId: c.id, idempotencyKey: `reconcile:${c.id}:${bucket}` })).created) n++;
         }
-        if (c.config.stockSync === true || c.config.priceSync === true) {
+        if (hub && (await this.queue.enqueue(tx, c.tenant_id, { type: 'channel.scan', connectionId: c.id, idempotencyKey: `scan:${c.id}:${Math.floor(now.getTime() / 86_400_000)}` })).created) n++;
+        if (hub || c.config.stockSync === true || c.config.priceSync === true) {
           if ((await this.queue.enqueue(tx, c.tenant_id, { type: 'channel.sync', connectionId: c.id, idempotencyKey: `sync:${c.id}:${bucket}` })).created) n++;
         }
         if (c.token_expires_at && c.token_expires_at.getTime() - now.getTime() < 10 * 60_000) {
@@ -155,11 +167,16 @@ export class JobWorker implements OnApplicationBootstrap, OnModuleDestroy {
   private async reconcile(job: ClaimedJob): Promise<HandlerOutcome> {
     const { tenant_id: tenantId, connection_id: connectionId } = job;
     const last = await this.connections.lastSync(tenantId, connectionId!);
-    const days = Math.max(1, Number((await this.connections.configOf(tenantId, connectionId!)).initialImportDays ?? 7));
+    const provider = await this.connections.providerOf(tenantId, connectionId!);
+    const hub = !!provider && this.connections.isHub(provider);
+    const cfg = await this.connections.configOf(tenantId, connectionId!);
+    // Hub: os anúncios (e o fator de cada um) precisam ser conhecidos antes do primeiro pedido; o fim da leitura dispara a importação.
+    if (hub && !cfg.lastScanAt) return { ok: true, result: { waiting: 'primeira leitura de produtos' } };
+    const days = Math.max(1, Number(cfg.initialImportDays ?? 7));
     // Janela com sobreposição de 10 min: a importação é idempotente, então reler pedidos recentes é seguro.
     const since = typeof job.payload.since === 'string' ? new Date(job.payload.since) : last ? new Date(last.getTime() - 10 * 60_000) : new Date(Date.now() - days * 86_400_000);
     const syncStartedAt = typeof job.payload.syncStartedAt === 'string' ? new Date(job.payload.syncStartedAt) : new Date();
-    const total: ImportSummary & { fetched: number } = { fetched: 0, imported: 0, cancelled: 0, awaitingPayment: 0, needsAttention: 0, unchanged: 0 };
+    const total: ImportSummary & { fetched: number } = { fetched: 0, imported: 0, cancelled: 0, awaitingPayment: 0, needsAttention: 0, unchanged: 0, history: 0 };
     let cursor = typeof job.payload.cursor === 'string' ? job.payload.cursor : undefined;
     let pages = 0;
     do {
@@ -183,8 +200,25 @@ export class JobWorker implements OnApplicationBootstrap, OnModuleDestroy {
       }));
     } else {
       await this.connections.touchSync(tenantId, connectionId!, syncStartedAt);
+      if (hub) return { ok: true, result: { ...total, truncated: false, ...(await this.afterHubOrders(job, provider!)) } };
     }
     return { ok: true, result: { ...total, truncated: !!cursor } };
+  }
+
+  /** Pedidos em dia: tenta de novo os pendentes e libera os saldos que esperavam a conferência dos pedidos. */
+  private async afterHubOrders(job: ClaimedJob, provider: string) {
+    const { tenant_id: tenantId } = job;
+    const connectionId = job.connection_id!;
+    const pending = await this.importer.recoverPending(tenantId, connectionId, async (row) => {
+      if (!row.hubOrderId || !this.connections.supports(provider, 'fetchOrder')) return null;
+      const r = await this.connections.call(tenantId, connectionId, 'fetchOrder', (c, ctx) => c.fetchOrder!(ctx, { hubId: row.hubOrderId! }));
+      return r.ok ? r.data : null;
+    });
+    await this.prisma.withContext({ tenantId }, async (tx) => {
+      const waiting = await tx.channelListing.findMany({ where: { tenantId, connectionId, status: 'LINKED', syncStatus: 'PENDING' }, select: { productId: true }, take: 2000 });
+      if (waiting.length) await this.queue.enqueue(tx, tenantId, { type: 'channel.sync', connectionId, payload: { productIds: waiting.map((w) => w.productId) }, idempotencyKey: `sync:orders:${job.id}` });
+    });
+    return { pendingTried: pending.tried, recovered: pending.recovered };
   }
 
   private async refreshToken(job: ClaimedJob): Promise<HandlerOutcome> {

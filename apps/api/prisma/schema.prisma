@@ -1220,6 +1220,7 @@ model MarketplaceConnection {
   externalOrders          ExternalOrder[]
   channelListings         ChannelListing[]
   channelItems            ChannelItem[]
+  channelItemLinks        ChannelItemLink[]
   channelCategoryMappings ChannelCategoryMapping[]
 
   @@unique([tenantId, provider, externalAccountId])
@@ -1314,24 +1315,104 @@ model BackgroundJob {
 
 // Livro das ordens vindas de canais: garante idempotência da importação e guarda o que precisa de atenção (SKU sem vínculo, estoque, etc.).
 model ExternalOrder {
+  id               String    @id @default(uuid()) @db.Uuid
+  tenantId         String    @map("tenant_id") @db.Uuid
+  connectionId     String    @map("connection_id") @db.Uuid
+  externalId       String    @map("external_id")
+  status           String // AWAITING_PAYMENT | IMPORTED | NEEDS_ATTENTION | CANCELLED | RETURNED | HISTORY
+  externalStatus   String?   @map("external_status")
+  salesOrderId     String?   @map("sales_order_id") @db.Uuid
+  reason           String?
+  payload          Json
+  /// Marketplace de origem (SHOPEE, TIKTOK_SHOP...). Na conexão direta é o próprio canal; no hub vem de cada pedido.
+  marketplace      String
+  orderNumber      String    @map("order_number")
+  /// Etapa comum aos canais: UNPAID | PAID | SHIPPED | DELIVERED | CANCEL_REQUESTED | CANCELLED | RETURN (só nos pedidos de hub).
+  stage            String?
+  statusLabel      String?   @map("status_label")
+  hubOrderId       String?   @map("hub_order_id")
+  storeId          String?   @map("store_id")
+  storeName        String?   @map("store_name")
+  orderedAt        DateTime? @map("ordered_at")
+  paidAt           DateTime? @map("paid_at")
+  channelUpdatedAt DateTime? @map("channel_updated_at")
+  total            Decimal?  @db.Decimal(14, 2)
+  shippingFee      Decimal?  @map("shipping_fee") @db.Decimal(14, 2)
+  discount         Decimal?  @db.Decimal(14, 2)
+  carrier          String?
+  trackingCode     String?   @map("tracking_code")
+  /// Última tentativa automática de recuperar um pedido pendente.
+  lastCheckedAt    DateTime? @map("last_checked_at")
+  /// Pendência dada como tratada pelo usuário: só volta se a situação no canal mudar.
+  resolvedAt       DateTime? @map("resolved_at")
+  resolvedById     String?   @map("resolved_by_id") @db.Uuid
+  createdAt        DateTime  @default(now()) @map("created_at")
+  updatedAt        DateTime  @updatedAt @map("updated_at")
+
+  connection MarketplaceConnection @relation(fields: [tenantId, connectionId], references: [tenantId, id])
+  salesOrder SalesOrder?           @relation(fields: [tenantId, salesOrderId], references: [tenantId, id])
+  events     ExternalOrderEvent[]
+
+  @@unique([connectionId, externalId])
+  @@unique([tenantId, id])
+  @@index([tenantId, connectionId, status])
+  @@index([tenantId, orderedAt])
+  @@map("external_orders")
+}
+
+/// Histórico (só inclusão) das mudanças de situação de um pedido de marketplace.
+model ExternalOrderEvent {
+  id              BigInt    @id @default(autoincrement())
+  tenantId        String    @map("tenant_id") @db.Uuid
+  externalOrderId String    @map("external_order_id") @db.Uuid
+  externalStatus  String?   @map("external_status")
+  statusLabel     String?   @map("status_label")
+  status          String
+  reason          String?
+  channelAt       DateTime? @map("channel_at")
+  createdAt       DateTime  @default(now()) @map("created_at")
+
+  order ExternalOrder @relation(fields: [tenantId, externalOrderId], references: [tenantId, id])
+
+  @@index([tenantId, externalOrderId])
+  @@map("external_order_events")
+}
+
+/// Caixa de saída das mudanças de saldo (gravada por gatilho, lida só pela função enqueue_channel_stock_jobs). A aplicação não acessa.
+model ChannelStockChange {
+  id           BigInt   @id @default(autoincrement())
+  tenantId     String   @map("tenant_id") @db.Uuid
+  connectionId String   @map("connection_id") @db.Uuid
+  productId    String   @map("product_id") @db.Uuid
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  @@map("channel_stock_changes")
+  @@ignore
+}
+
+/// Anúncio de uma loja de marketplace ligado a um SKU do hub (um SKU alimenta vários anúncios).
+model ChannelItemLink {
   id             String   @id @default(uuid()) @db.Uuid
   tenantId       String   @map("tenant_id") @db.Uuid
   connectionId   String   @map("connection_id") @db.Uuid
   externalId     String   @map("external_id")
-  status         String // AWAITING_PAYMENT | IMPORTED | NEEDS_ATTENTION | CANCELLED
-  externalStatus String?  @map("external_status")
-  salesOrderId   String?  @map("sales_order_id") @db.Uuid
-  reason         String?
-  payload        Json
+  itemExternalId String   @map("item_external_id")
+  marketplace    String
+  storeId        String?  @map("store_id")
+  storeName      String?  @map("store_name")
+  listingId      String?  @map("listing_id")
+  variationId    String?  @map("variation_id")
+  listingSku     String?  @map("listing_sku")
+  quantityFactor Int      @default(1) @map("quantity_factor")
+  lastSeenAt     DateTime @default(now()) @map("last_seen_at")
   createdAt      DateTime @default(now()) @map("created_at")
-  updatedAt      DateTime @updatedAt @map("updated_at")
 
   connection MarketplaceConnection @relation(fields: [tenantId, connectionId], references: [tenantId, id])
-  salesOrder SalesOrder?           @relation(fields: [tenantId, salesOrderId], references: [tenantId, id])
 
   @@unique([connectionId, externalId])
-  @@index([tenantId, connectionId, status])
-  @@map("external_orders")
+  @@index([tenantId, connectionId, itemExternalId])
+  @@index([connectionId, marketplace, listingId])
+  @@map("channel_item_links")
 }
 
 // ───────────────────────── Fase 5b: anúncios, preços e categorias por canal ─────────────────────────
@@ -1351,6 +1432,10 @@ model ChannelListing {
   syncStatus         String?   @map("sync_status") // OK | BLOCKED | ERROR
   syncError          String?   @map("sync_error")
   lastSyncAt         DateTime? @map("last_sync_at")
+  /// Hub: disponível lido no canal, o que foi lido (para detectar mudança feita fora do ERP) e quando.
+  remoteQty          Int?      @map("remote_qty")
+  remoteState        Json?     @map("remote_state")
+  remoteCheckedAt    DateTime? @map("remote_checked_at")
   createdAt          DateTime  @default(now()) @map("created_at")
   updatedAt          DateTime  @updatedAt @map("updated_at")
 
@@ -1360,6 +1445,7 @@ model ChannelListing {
   @@unique([connectionId, productId])
   @@unique([connectionId, externalItemId])
   @@index([tenantId, connectionId])
+  @@index([tenantId, productId])
   @@map("channel_listings")
 }
 

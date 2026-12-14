@@ -596,6 +596,27 @@ export class SalesService {
     }
   }
 
+  /**
+   * Acompanha no ERP o envio que o canal já informou: percorre as etapas até `to`, com as mesmas regras do avanço manual (a expedição
+   * baixa o físico). Se uma regra impedir, nada fica pela metade e o motivo volta para quem chamou.
+   */
+  async followExternal(tx: Tx, ctx: AuthContext, id: string, to: 'SHIPPED' | 'DELIVERED'): Promise<{ ok: boolean; reason?: string }> {
+    const flow: OrderStatus[] = ['CONFIRMED', 'PICKING', 'PACKED', 'SHIPPED', 'DELIVERED'];
+    const { status } = await this.lock(tx, ctx, id);
+    const from = flow.indexOf(status);
+    if (from < 0) return status === 'CLOSED' ? { ok: true } : { ok: false, reason: `o pedido está na situação ${status}.` };
+    await tx.$executeRawUnsafe('SAVEPOINT follow_external');
+    try {
+      for (const next of flow.slice(from + 1, flow.indexOf(to) + 1)) await this.advanceInTx(tx, ctx, id, next, { unscoped: true });
+      await tx.$executeRawUnsafe('RELEASE SAVEPOINT follow_external');
+      return { ok: true };
+    } catch (e) {
+      if (!(e instanceof ConflictException)) throw e;
+      await tx.$executeRawUnsafe('ROLLBACK TO SAVEPOINT follow_external');
+      return { ok: false, reason: e.message };
+    }
+  }
+
   // ───────────── internos ─────────────
 
   private async confirm(tx: Tx, ctx: AuthContext, order: Awaited<ReturnType<SalesService['lock']>>) {

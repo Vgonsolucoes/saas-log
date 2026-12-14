@@ -30,10 +30,14 @@ class ConfigDto {
   @IsOptional() @IsBoolean() stockSync?: boolean;
   @IsOptional() @IsBoolean() priceSync?: boolean;
   @IsOptional() @IsInt() @Min(0) @Max(1_000_000) safetyStock?: number;
-  @IsOptional() @IsInt() @Min(0) @Max(1_000_000) maxPublished?: number;
-  @IsOptional() @IsInt() @Min(5) @Max(1440) reconcileMinutes?: number;
+  @IsOptional() @IsInt() @Min(0) @Max(1_000_000) maxPublished?: number | null;
+  @IsOptional() @IsInt() @Min(2) @Max(1440) reconcileMinutes?: number;
   @IsOptional() @IsInt() @Min(1) @Max(60) initialImportDays?: number;
   @IsOptional() @IsIn(['RELEASE_RESERVATION', 'MANUAL_REVIEW']) cancellationPolicy?: 'RELEASE_RESERVATION' | 'MANUAL_REVIEW';
+  @IsOptional() @IsString() @MaxLength(40) hubWarehouse?: string;
+  @IsOptional() @IsBoolean() hubOwnOrders?: boolean;
+  @IsOptional() @IsBoolean() autoShip?: boolean;
+  @IsOptional() @IsBoolean() autoLinkSku?: boolean;
   @IsOptional() @IsObject() sandbox?: Record<string, unknown>;
 }
 class JobsQuery {
@@ -58,7 +62,7 @@ class FeesDto {
 }
 class ListingDto {
   @IsUUID() productId: string;
-  @IsOptional() @IsString() @Length(1, 60) externalItemId?: string;
+  @IsOptional() @IsString() @Length(1, 120) externalItemId?: string;
   @IsOptional() @IsString() @MaxLength(200) title?: string;
 }
 class PriceDto {
@@ -72,11 +76,11 @@ class CategoryMapDto {
   @IsOptional() @IsString() @MaxLength(200) externalCategoryName?: string;
 }
 class MappingDto {
-  @IsString() @Length(1, 60) externalItemId: string;
+  @IsString() @Length(1, 160) externalItemId: string;
   @IsUUID() productId: string;
 }
 class LedgerQuery {
-  @IsOptional() @IsIn(['AWAITING_PAYMENT', 'IMPORTED', 'NEEDS_ATTENTION', 'CANCELLED']) status?: string;
+  @IsOptional() @IsIn(['AWAITING_PAYMENT', 'IMPORTED', 'NEEDS_ATTENTION', 'CANCELLED', 'RETURNED', 'HISTORY']) status?: string;
 }
 class CredentialsDto {
   @IsObject() fields: Record<string, string>;

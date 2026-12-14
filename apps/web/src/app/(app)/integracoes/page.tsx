@@ -1,9 +1,11 @@
 'use client';
 
+import Link from 'next/link';
 import { useCallback, useEffect, useState } from 'react';
 import { api } from '@/lib/api';
-import { useUi, PageHeader, Alert, Skeleton } from '@/components/ui';
+import { useUi, Alert, Skeleton } from '@/components/ui';
 import { useSession } from '@/lib/session';
+import { MarketplacesHeader } from '../marketplaces/shared';
 import { ChannelCatalog } from './catalog-import';
 import { ChannelGallery, type Provider, type Support } from './gallery';
 
@@ -25,7 +27,7 @@ const STATUS: Record<string, [string, string]> = {
 };
 const CAP: Record<string, string> = { authorization: 'Autorização', orders: 'Pedidos', catalog: 'Catálogo', publishing: 'Publicação', price: 'Preço', inventory: 'Estoque', shipments: 'Envios', webhooks: 'Notificações' };
 const SUP: Record<Support, string> = { SUPPORTED: 'Disponível', IMPLEMENTED_UNVERIFIED: 'Implementado, sem validação com conta real', PLANNED: 'Planejado', UNSUPPORTED: 'Não suportado' };
-const LEDGER: Record<string, [string, string]> = { IMPORTED: ['Importado', 'ok'], NEEDS_ATTENTION: ['Precisa de atenção', 'warn'], AWAITING_PAYMENT: ['Aguardando pagamento', ''], CANCELLED: ['Cancelado', ''] };
+const LEDGER: Record<string, [string, string]> = { IMPORTED: ['Importado', 'ok'], NEEDS_ATTENTION: ['Precisa de atenção', 'warn'], AWAITING_PAYMENT: ['Aguardando pagamento', ''], CANCELLED: ['Cancelado', ''], RETURNED: ['Devolvido', ''], HISTORY: ['Anterior à ativação', ''] };
 interface LedgerRow { id: string; externalId: string; status: string; externalStatus: string | null; reason: string | null; salesOrderId: string | null; updatedAt: string }
 interface ProductLite { id: string; sku: string; name: string }
 interface Margin { marginPct: number; contribution: number; markupPct: number | null }
@@ -36,7 +38,7 @@ interface ListingRow {
 interface Fees { commissionPct: number; paymentPct: number; taxPct: number; fixedFee: number; shippingSubsidy: number; packaging: number; minMarginPct: number }
 interface CatMap { id: string; categoryId: string; externalCategoryId: string; externalCategoryName: string | null; category: { name: string } }
 interface Cat { id: string; name: string }
-const SYNC: Record<string, [string, string]> = { OK: ['Sincronizado', 'ok'], BLOCKED: ['Envio indisponível no conector', 'warn'], ERROR: ['Erro', 'warn'] };
+const SYNC: Record<string, [string, string]> = { OK: ['Sincronizado', 'ok'], PENDING: ['Envio pendente', 'warn'], BLOCKED: ['Envio indisponível no conector', 'warn'], ERROR: ['Erro', 'warn'] };
 const FEE_LABELS: [keyof Fees, string][] = [['commissionPct', 'Comissão do canal (%)'], ['paymentPct', 'Tarifa de pagamento (%)'], ['taxPct', 'Tributos estimados (%) — informado por você'], ['fixedFee', 'Tarifa fixa por pedido (R$)'], ['shippingSubsidy', 'Frete subsidiado (R$)'], ['packaging', 'Embalagem (R$)'], ['minMarginPct', 'Margem mínima (%)']];
 const money = (v: number | null | undefined) => (v == null ? '—' : v.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' }));
 
@@ -134,7 +136,7 @@ export default function IntegracoesPage() {
     const own = providers.find((p) => p.provider === c.provider)?.credentialFields;
     if (own?.length) {
       // autorização própria: pede as credenciais de novo (não há redirecionamento)
-      const r = await ui.form({ title: `Credenciais — ${c.label}`, confirmLabel: 'Conectar e testar', message: <>Informe as credenciais do aplicativo privado. Ficam guardadas cifradas e nunca voltam para a tela.</>, fields: own.map((f) => ({ name: f.name, label: f.label, required: true, type: (f.secret ? 'password' : 'text') as 'password' | 'text', hint: f.hint })) });
+      const r = await ui.form({ title: `Credenciais — ${c.label}`, confirmLabel: 'Conectar e testar', message: <>Informe as credenciais de acesso da conta. Ficam guardadas cifradas e nunca voltam para a tela.</>, fields: own.map((f) => ({ name: f.name, label: f.label, required: true, type: (f.secret ? 'password' : 'text') as 'password' | 'text', hint: f.hint })) });
       if (!r) return;
       try {
         await api(`/integrations/connections/${c.id}/credentials`, 'POST', { fields: Object.fromEntries(own.map((f) => [f.name, (r[f.name] ?? '').trim()])) });
@@ -162,10 +164,11 @@ export default function IntegracoesPage() {
   const confirmThen = async (msg: string, fn: () => void) => { if (await ui.confirm({ title: 'Confirmar ação', message: msg, danger: true, confirmLabel: 'Continuar', cancelLabel: 'Voltar' })) fn(); };
   const meta = (p: string) => providers.find((x) => x.provider === p);
   const current = conns?.find((c) => c.id === sel);
+  const isHub = current?.provider === 'LOJEXA';
 
   return (
     <>
-      <PageHeader title="Marketplaces e integrações" description={<>Central de conexões por empresa. Credenciais ficam cifradas no servidor e nunca chegam ao navegador. Conectores marcados como “Planejado” ainda não executam chamadas ao canal.</>} />
+      <MarketplacesHeader description="Conecte cada conta de marketplace da empresa. As credenciais ficam cifradas no servidor e nunca voltam para o navegador." />
       {error && <Alert kind="error">{error}</Alert>}
       {ok && <Alert kind="ok">{ok}</Alert>}
       {secret && (
@@ -201,10 +204,10 @@ export default function IntegracoesPage() {
       {current && ov && (
         <section className="card">
           <div className="row" style={{ justifyContent: 'space-between' }}>
-            <h2>{current.label} <span className={`badge ${STATUS[current.status][1]}`}>{STATUS[current.status][0]}</span></h2>
+            <h2>{current.label} {current.externalAccountId && <span className="muted" style={{ fontWeight: 400, fontSize: '0.9rem' }}>· conta {current.externalAccountId} </span>}<span className={`badge ${STATUS[current.status][1]}`}>{STATUS[current.status][0]}</span></h2>
             {manage && current.status !== 'DISCONNECTED' && (
               <div className="row">
-                {['NOT_CONNECTED', 'TOKEN_EXPIRED', 'TEST_PENDING', 'INCOMPLETE_CONFIG', 'CONNECTED', 'AWAITING_AUTHORIZATION'].includes(current.status) && <button className="btn" onClick={() => authorize(current)}>{current.status === 'NOT_CONNECTED' ? 'Conectar conta' : 'Reautorizar'}</button>}
+                {(isHub || ['NOT_CONNECTED', 'TOKEN_EXPIRED', 'TEST_PENDING', 'INCOMPLETE_CONFIG', 'CONNECTED', 'AWAITING_AUTHORIZATION'].includes(current.status)) && <button className="btn" onClick={() => authorize(current)}>{current.status === 'NOT_CONNECTED' ? 'Conectar conta' : isHub ? 'Trocar a chave' : 'Reautorizar'}</button>}
                 {current.status !== 'NOT_CONNECTED' && <button className="btn" onClick={() => act(() => post(current.id, 'test'), 'Teste de conexão concluído com sucesso.')}>Testar conexão</button>}
                 {['TEST_PENDING', 'INCOMPLETE_CONFIG', 'CONNECTED', 'NOT_CONNECTED'].includes(current.status) && <button className="btn primary" onClick={() => act(() => post(current.id, 'activate'), 'Conexão ativada.')}>Ativar</button>}
                 {['PAUSED', 'SYNC_ERROR'].includes(current.status) && <button className="btn primary" onClick={() => act(() => post(current.id, 'activate'), 'Sincronização retomada.')}>{current.status === 'PAUSED' ? 'Retomar' : 'Reativar'}</button>}
@@ -223,7 +226,8 @@ export default function IntegracoesPage() {
           </div>
           <p className="muted">Próxima execução: {ov.nextScheduled ? `${new Date(ov.nextScheduled.runAt).toLocaleString('pt-BR')} (${ov.nextScheduled.type})` : 'nada agendado'} · token {current.tokenExpiresAt ? `expira em ${new Date(current.tokenExpiresAt).toLocaleString('pt-BR')}` : '—'}{current.lastError && <> · <span style={{ color: 'var(--danger)' }}>último erro: {current.lastError}</span></>}</p>
 
-          {manage && !['DISCONNECTED'].includes(current.status) && (
+          {isHub && <Alert kind="info">Os <Link href="/marketplaces/pedidos">pedidos</Link>, os <Link href="/marketplaces/produtos">produtos e anúncios</Link> e o <Link href="/marketplaces/estoque">estoque</Link> desta conta ficam nas outras abas. As regras estão em <Link href="/marketplaces/configuracoes">Configurações</Link>.</Alert>}
+          {!isHub && manage && !['DISCONNECTED'].includes(current.status) && (
             <form className="card" style={{ marginBottom: 16, background: 'var(--surface-2)' }} onSubmit={(e) => { e.preventDefault(); void saveConfig(current, new FormData(e.currentTarget)); }}>
               <h2>Regras de sincronização</h2>
               <div className="form-grid">
@@ -244,6 +248,7 @@ export default function IntegracoesPage() {
             </form>
           )}
 
+          {!isHub && <>
           <h2>Produtos do canal</h2>
           <ChannelCatalog connectionId={current.id} supported={['SUPPORTED', 'IMPLEMENTED_UNVERIFIED'].includes(meta(current.provider)?.capabilities.catalog ?? 'PLANNED')} manage={manage && can('products.manage')} canImport={can('products.manage')} />
 
@@ -332,6 +337,7 @@ export default function IntegracoesPage() {
             </tbody>
           </table></div>
 
+          </>}
           <h2 style={{ marginTop: 16 }}>Tarefas recentes</h2>
           <div className="table-wrap"><table>
             <thead><tr><th>Tipo</th><th>Situação</th><th>Tentativas</th><th>Erro</th><th /></tr></thead>

@@ -80,7 +80,7 @@ function Shell({ children }: { children: ReactNode }) {
   }
   const current = pathname === '/administracao'
     ? { href: '/administracao', label: 'Portal administrativo', group: 'Administração' }
-    : [...visible, ...visibleAdmin].sort((a, b) => b.href.length - a.href.length).find((n) => pathname === n.href || pathname.startsWith(n.href + '/'));
+    : [...visible, ...visibleAdmin].sort((a, b) => b.href.length - a.href.length).find((n) => pathname === n.href || pathname.startsWith(n.href + '/') || (pathname === '/integracoes' && n.href === '/marketplaces'));
   const trialLeft = me.tenant?.status === 'TRIAL' && me.tenant.trialEndsAt ? Math.ceil((new Date(me.tenant.trialEndsAt).getTime() - Date.now()) / 86_400_000) : null;
 
   return (
