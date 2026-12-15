@@ -63,6 +63,7 @@ import { LookupController, LookupService } from './lookup/lookup.service';
 import { BrandingController, BrandingService } from './branding/branding.service';
 import { MediaController, ProductImagesController, ProductImagesService } from './catalog/product-images.service';
 import { ProductQualityController, ProductQualityService } from './catalog/product-quality';
+import { MarketplaceInvoicingController, MarketplaceInvoicingService } from './integrations/marketplace-invoicing';
 import { MarketplacesController } from './integrations/marketplaces.controller';
 import { MarketplacesService } from './integrations/marketplaces.service';
 import { HubCatalogService } from './integrations/hub-catalog.service';
@@ -115,7 +116,7 @@ class HealthController {
       skipIf: () => process.env.NODE_ENV === 'test',
     }),
   ],
-  controllers: [OrderDocumentsController, CustomerCreditsController, PaymentTermsController, HealthController, AuthController, StructureController, UsersController, AuditController, CatalogController, StockController, CustomersController, SalesController, SmartPurchasingController, PurchasingController, SettingsController, IntegrationsController, WebhooksController, FiscalController, MdfeController, InvitesController, NotificationsController, PortfolioController, FederalTaxController, DispatchController, GoalBonusController, FinanceController, BankIntegrationController, BankChargesController, BankWebhooksController, SalesChargesController, ReportsController, DeliveryController, DriverTrackingController, DelinquencyController, NegotiationsController, ManagementController, CreditController, QuotesController, DueRulesController, WarehouseController, FleetController, OrdersDashboardController, LogisticsController, BillingController, PlatformController, TenantSupportController, ObservabilityController, LookupController, BrandingController, ProductImagesController, MediaController, ProductQualityController, ChannelProductsController, MarketplacesController, WorkspaceController],
+  controllers: [MarketplaceInvoicingController, OrderDocumentsController, CustomerCreditsController, PaymentTermsController, HealthController, AuthController, StructureController, UsersController, AuditController, CatalogController, StockController, CustomersController, SalesController, SmartPurchasingController, PurchasingController, SettingsController, IntegrationsController, WebhooksController, FiscalController, MdfeController, InvitesController, NotificationsController, PortfolioController, FederalTaxController, DispatchController, GoalBonusController, FinanceController, BankIntegrationController, BankChargesController, BankWebhooksController, SalesChargesController, ReportsController, DeliveryController, DriverTrackingController, DelinquencyController, NegotiationsController, ManagementController, CreditController, QuotesController, DueRulesController, WarehouseController, FleetController, OrdersDashboardController, LogisticsController, BillingController, PlatformController, TenantSupportController, ObservabilityController, LookupController, BrandingController, ProductImagesController, MediaController, ProductQualityController, ChannelProductsController, MarketplacesController, WorkspaceController],
   providers: [
     AuthService,
     StructureService,
@@ -184,6 +185,7 @@ class HealthController {
     ChannelProductsService,
     HubCatalogService,
     MarketplacesService,
+    MarketplaceInvoicingService,
     PlatformService,
     WorkspaceService,
     { provide: APP_FILTER, useClass: AllExceptionsFilter },

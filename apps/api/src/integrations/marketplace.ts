@@ -8,6 +8,10 @@ const LABEL: Record<string, string> = {
 };
 export const marketplaceLabel = (m: string) => LABEL[m] ?? m.split('_').map((w) => w.charAt(0) + w.slice(1).toLowerCase()).join(' ');
 
+/** Vínculo entre um pedido de marketplace e o cliente real importado por planilha. */
+export const ORDER_BUYER = 'ORDER_BUYER';
+export const orderBuyerKey = (marketplace: string, orderNumber: string) => `${marketplace}:${orderNumber}`;
+
 /** Unidades do produto em cada unidade vendida no anúncio (pacote com 3 = 3). Anúncio desconhecido conta 1. */
 export async function lineFactor(tx: Tx, connectionId: string, marketplace: string, item: { listingId?: string | null; variationId?: string | null }): Promise<number> {
   if (!item.listingId) return 1;

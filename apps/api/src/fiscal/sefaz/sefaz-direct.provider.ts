@@ -2,6 +2,7 @@ import { buildChave } from '../chave';
 import {
   CancelResult, ConsultResult, EventInput, EventResult, FiscalEnvironment, FiscalProvider, includedIpi, InutInput, OutgoingDocument, ProviderCtx, TransmitInput, TransmitResult, ValidationIssue, isIcmsStCode,
 } from '../fiscal-provider';
+import { MARKETPLACE_ISSUE, needsIntermediary } from '../intermediary';
 import { PAYMENT_CODE } from '../focus-nfe.provider';
 import * as M from './messages';
 import { buildNfeXml, IPI_NT_CST, IPI_TRIB_CST, NfeInput, supportedContributionCst, validNfeCfopFormat } from './nfe-builder';
@@ -21,8 +22,6 @@ import { validateAgainst } from './xsd';
 const sent = (e: unknown) => (e as { sent?: boolean }).sent === true;
 const mtls = (ctx: ProviderCtx): Mtls => ({ keyPem: ctx.certificate!.keyPem, certPem: ctx.certificate!.certPem });
 const PRES = { COUNTER: 1, INTERNET: 2, PHONE: 3, DELIVERY: 9, OTHER: 9 } as const;
-const needsIntermediary = (doc: OutgoingDocument) => doc.marketplace && !doc.returnOf?.length;
-const MARKETPLACE_ISSUE = 'Venda de marketplace exige CNPJ do intermediador e identificação do cadastro do vendedor na plataforma. A emissão direta ainda não envia esses dados.';
 const RTC_KEYS = ['IBS_UF', 'IBS_MUN', 'CBS'] as const;
 
 function rtcRates(doc: OutgoingDocument, item: OutgoingDocument['items'][number]) {
@@ -64,7 +63,7 @@ export function toNfeInput(doc: OutgoingDocument, ctx: ProviderCtx): NfeInput {
       ...(!is65 && i.taxes?.IPI?.cst?.trim() ? { ipi: { cst: i.taxes.IPI.cst.trim(), base: i.taxes.IPI.base, rate: i.taxes.IPI.ratePct, amount: i.taxes.IPI.amount } } : {}),
       rtcRates: rtcRates(doc, i),
     })),
-    freight: doc.totals.freight, payments: doc.returnOf?.length ? [{ tPag: '90', vPag: 0 }] : doc.payments.map((p) => ({ tPag: PAYMENT_CODE[p.method] ?? '99', vPag: p.amount })), returnOf: doc.returnOf, additionalInfo: doc.additionalInfo, procVersion: 'DistribuiHub 1.0',
+    freight: doc.totals.freight, payments: doc.returnOf?.length ? [{ tPag: '90', vPag: 0 }] : doc.payments.map((p) => ({ tPag: PAYMENT_CODE[p.method] ?? '99', vPag: p.amount })), returnOf: doc.returnOf, ...(doc.intermediary && !doc.returnOf?.length ? { intermediary: doc.intermediary } : {}), additionalInfo: doc.additionalInfo, procVersion: 'DistribuiHub 1.0',
     ...(qr && ctx.csc ? { qr: { url: qr.qrCodeUrl, cscId: ctx.csc.id, csc: ctx.csc.token, consultaChaveUrl: qr.consultaChaveUrl } } : {}),
   };
 }

@@ -57,3 +57,14 @@ Limite real: entre a venda e a leitura seguinte (2 a 5 min) outro marketplace ai
 
 ## Testes
 `apps/api/test/lojexa.e2e-spec.ts` (servidor simulado em `test/fixtures/lojexa-server.ts`) cobre vendas simultâneas do mesmo SKU, última unidade, pedido repetido, cancelamento, envio, devolução, canal fora do ar, limite de chamadas, venda no meio do envio, pacote, histórico, reconexão e isolamento entre empresas.
+
+## NF-e das vendas da Shopee e do TikTok emitida pelo ERP
+
+Tela **Marketplaces → Notas fiscais** (`/marketplaces/notas`). Lista as vendas pagas dos últimos 60 dias e o que falta em cada uma:
+
+1. **Associar produtos** – anúncio sem SKU na LOJEXA é ligado ao produto só no ERP (`external_entity_mappings`, tipo `LISTING`, com `metadata.quantityFactor` = unidades por venda). Nada é gravado na LOJEXA. Todos os pedidos pendentes do mesmo anúncio são reprocessados.
+2. **Importar compradores** – a API da LOJEXA mascara o comprador. Uma planilha `.xlsx`/`.csv` (o modelo já vem com os pedidos pendentes) traz nome, CPF/CNPJ e endereço. O ERP confere tudo antes de gravar, cria ou reaproveita o cliente pelo documento e troca o destinatário da venda (tipo `ORDER_BUYER`). Cadastro com endereço feito pela empresa não é reescrito; depois de enviada a nota, o comprador não muda mais.
+3. **Dados para a nota** – CNPJ da plataforma e cadastro da loja nela (`tenant_settings`, chave `fiscal.marketplace`). Vão em `indIntermed = 1` e `infIntermed`. O ERP não traz esses CNPJs prontos: quem informa é a empresa, com a contabilidade. Sem eles a nota fica bloqueada, na emissão direta (`SEFAZ_INTERMEDIARY`) e no Focus NFe (`FOCUS_INTERMEDIARY`).
+4. **Preparar** e **Transmitir** – usam a mesma emissão das outras notas. Se a LOJEXA já informou uma NF-e para o pedido, preparar e transmitir são recusados. Nota feita em outro sistema que a LOJEXA ainda não informou **não** é percebida pelo ERP.
+
+Testado com LOJEXA e SEFAZ simuladas (`test/marketplace-invoicing.e2e-spec.ts`) e com o XSD da NF-e 4.00. A autorização real depende do certificado, das regras fiscais aprovadas e de um teste em homologação.

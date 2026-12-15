@@ -7,7 +7,7 @@ import { Dialog, PageHeader } from '@/components/ui';
 import { api } from '@/lib/api';
 
 const TABS = [
-  ['/marketplaces', 'Visão geral'], ['/integracoes', 'Conexões'], ['/marketplaces/pedidos', 'Pedidos'], ['/marketplaces/produtos', 'Produtos e anúncios'],
+  ['/marketplaces', 'Visão geral'], ['/integracoes', 'Conexões'], ['/marketplaces/pedidos', 'Pedidos'], ['/marketplaces/notas', 'Notas fiscais'], ['/marketplaces/produtos', 'Produtos e anúncios'],
   ['/marketplaces/estoque', 'Gestão de estoque'], ['/marketplaces/historico', 'Histórico de sincronização'], ['/marketplaces/configuracoes', 'Configurações'],
 ] as const;
 

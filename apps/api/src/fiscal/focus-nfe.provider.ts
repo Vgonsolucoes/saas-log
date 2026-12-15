@@ -1,6 +1,7 @@
 import {
   CancelResult, ConsultResult, EventInput, EventResult, FiscalEnvironment, FiscalModel, FiscalProvider, includedIpi, InutInput, OutgoingDocument, ProviderCtx, RemoteDoc, TransmitInput, TransmitResult, ValidationIssue,
 } from './fiscal-provider';
+import { MARKETPLACE_ISSUE, needsIntermediary } from './intermediary';
 
 /**
  * Provedor Focus NFe (https://focusnfe.com.br) para NF-e (modelo 55) e NFC-e (modelo 65).
@@ -112,6 +113,7 @@ export function buildFocusPayload(doc: OutgoingDocument): Json {
     natureza_operacao: isReturn ? 'DEVOLUCAO DE VENDA' : 'VENDA DE MERCADORIA', data_emissao: brtIso(doc.issuedAt), data_entrada_saida: brtIso(doc.issuedAt),
     tipo_documento: isReturn ? 0 : 1, finalidade_emissao: isReturn ? 4 : 1, ...(isReturn ? { notas_referenciadas: doc.returnOf } : {}),
     local_destino: doc.destination, consumidor_final: doc.finalConsumer ? 1 : 0, presenca_comprador: PRESENCE_NFE[doc.presence],
+    ...(doc.intermediary && !isReturn ? { indicador_intermediario: 1, cnpj_intermediario: doc.intermediary.cnpj, id_intermediario: doc.intermediary.sellerId } : {}),
     cnpj_emitente: doc.emitter.cnpj, nome_emitente: doc.emitter.name, ...(doc.emitter.tradeName ? { nome_fantasia_emitente: doc.emitter.tradeName } : {}),
     logradouro_emitente: doc.emitter.street, numero_emitente: doc.emitter.number, bairro_emitente: doc.emitter.district, municipio_emitente: doc.emitter.city, uf_emitente: doc.emitter.uf,
     cep_emitente: doc.emitter.zip, inscricao_estadual_emitente: doc.emitter.ie, regime_tributario_emitente: doc.emitter.regime,
@@ -168,6 +170,7 @@ export class FocusNfeProvider implements FiscalProvider {
 
   validate(doc: OutgoingDocument): ValidationIssue[] {
     const out: ValidationIssue[] = [];
+    if (needsIntermediary(doc)) out.push({ code: 'FOCUS_INTERMEDIARY', message: MARKETPLACE_ISSUE });
     const noCode = doc.items.filter((i) => !i.icmsCode).map((i) => i.line);
     if (noCode.length) out.push({ code: 'FOCUS_ICMS_CODE', message: `Item(ns) ${noCode.join(', ')}: a regra tributária não define o CST/CSOSN de ICMS.` });
     if (doc.model === '65' && doc.presence !== 'COUNTER' && !doc.returnOf?.length) {

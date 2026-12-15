@@ -4,6 +4,7 @@ import { AuditService } from '../audit/audit.service';
 import { BrandingService } from '../branding/branding.service';
 import { AuthContext } from '../common/auth';
 import { isValidCnpj, isValidCpf, onlyDigits } from '../common/cnpj';
+import { Intermediary, marketplaceFiscal } from './intermediary';
 import { externalLabel, externalOrigin, marketplaceInvoiceBlock, SHARED_BUYER_PREFIX } from './marketplace-invoice';
 import { MAX_XML_BYTES, NfeParseError, parseNfe } from './nfe-xml';
 import { NotificationsService } from '../notify/notifications';
@@ -125,12 +126,12 @@ export class FiscalOutgoingService implements OnModuleInit {
       if (['DRAFT', 'PENDING_APPROVAL', 'CANCELLED'].includes(order.status)) throw new ConflictException(`Pedido "${order.status}" não pode ser faturado.`);
       const existingDocs = await tx.fiscalDocument.findMany({ where: { tenantId: ctx.tenantId!, salesOrderId: order.id, direction: 'EXIT', NOT: { status: 'CANCELLED' } }, orderBy: [{ splitIndex: 'asc' }, { createdAt: 'asc' }] });
       if (existingDocs.length) return { id: existingDocs[0].id, ids: existingDocs.map((d) => d.id), existing: true, status: existingDocs[0].status, parts: existingDocs.length };
+      let paymentMethod = dto.paymentMethod ?? order.paymentMethod;
       if (order.channel === 'MARKETPLACE') {
+        // quem recebe do comprador é a plataforma: a forma de pagamento da nota é a definida para marketplaces
+        paymentMethod ??= (await marketplaceFiscal(tx, ctx.tenantId!)).paymentMethod;
         // venda de marketplace: o hub pode já ter emitido a nota, e o comprador pode ser o cadastro geral da loja (sem CPF nem endereço)
-        const ext = await tx.externalOrder.findFirst({ where: { tenantId: ctx.tenantId!, salesOrderId: order.id }, orderBy: { updatedAt: 'desc' }, select: { payload: true, orderNumber: true, marketplace: true } });
-        const shared = await tx.externalEntityMapping.findFirst({ where: { tenantId: ctx.tenantId!, entityType: 'BUYER', internalId: order.customerId, externalId: { startsWith: SHARED_BUYER_PREFIX } }, select: { id: true } });
-        const why = marketplaceInvoiceBlock({ payload: ext?.payload, sharedBuyer: !!shared, orderNumber: ext?.orderNumber, marketplace: ext?.marketplace });
-        if (why) throw new ConflictException(why);
+        await this.assertMarketplaceInvoice(tx, ctx.tenantId!, order);
       }
       // O documento segue o que foi escolhido na venda (NF-e = 55, NFC-e = 65); sem escolha, NF-e.
       const model: FiscalModel = dto.model ?? (order.fiscalDocType === 'NFCE' ? '65' : '55');
@@ -159,7 +160,7 @@ export class FiscalOutgoingService implements OnModuleInit {
         const products = g.items.reduce((s, x) => s + x.totalCents, 0);
         const doc = await tx.fiscalDocument.create({
           data: {
-            tenantId: ctx.tenantId!, direction: 'EXIT', model, status: 'DRAFT', providerState: (dto.paymentMethod ?? order.paymentMethod) ? { paymentMethod: dto.paymentMethod ?? order.paymentMethod } : {}, environment: cfg.environment, establishmentId: est.id, series: cfg.nfeSeries,
+            tenantId: ctx.tenantId!, direction: 'EXIT', model, status: 'DRAFT', providerState: paymentMethod ? { paymentMethod } : {}, environment: cfg.environment, establishmentId: est.id, series: cfg.nfeSeries,
             emitterDoc: est.cnpj ? onlyDigits(est.cnpj) : null, emitterName: est.company.legalName, emitterUf: est.state, recipientDoc: order.customer.document,
             totalProducts: (products / 100).toFixed(2), totalInvoice: ((products + g.freightCents) / 100).toFixed(2), totalFreight: (g.freightCents / 100).toFixed(2), salesOrderId: order.id, importedById: ctx.userId,
             ...(groups.length > 1 ? { splitIndex: gi + 1, splitTotal: groups.length } : {}),
@@ -313,7 +314,7 @@ export class FiscalOutgoingService implements OnModuleInit {
     // Pendências que só o provedor conhece (ex.: tributos que o conector ainda não envia).
     if (this.provider.isConfigured(pc) && this.provider.validate) {
       const items = await tx.fiscalDocumentItem.findMany({ where: { documentId: docId, tenantId: ctx.tenantId! }, orderBy: { line: 'asc' } });
-      const built = this.buildDocument({ ...doc, items: items.map((i) => ({ ...i, product: doc.items.find((x) => x.line === i.line)?.product ?? null })) }, est, cust, model, env);
+      const built = this.buildDocument({ ...doc, items: items.map((i) => ({ ...i, product: doc.items.find((x) => x.line === i.line)?.product ?? null })) }, est, cust, model, env, await this.intermediaryOf(tx, ctx.tenantId!, doc.salesOrder));
       for (const v of await this.provider.validate(built, pc)) add(v.severity ?? 'BLOCKING', v.code, v.message);
     }
     const calc = await tx.taxCalculation.create({
@@ -355,6 +356,9 @@ export class FiscalOutgoingService implements OnModuleInit {
       if (doc.status === 'AUTHORIZED') throw new ConflictException('Documento já autorizado.');
       if (!['READY_TO_TRANSMIT', 'COMMUNICATION_FAILURE'].includes(doc.status)) throw new ConflictException(`Documento "${doc.status}" não pode ser transmitido: ${doc.status === 'REJECTED' ? 'corrija e revalide primeiro' : 'resolva as pendências'}.`);
       if (doc.status === 'READY_TO_TRANSMIT') {
+        // entre preparar e transmitir, outro sistema pode ter emitido a nota desta venda
+        const sale = doc.salesOrderId && doc.purpose === 'NORMAL' ? await tx.salesOrder.findFirst({ where: { id: doc.salesOrderId, tenantId: ctx.tenantId!, channel: 'MARKETPLACE' }, select: { id: true, customerId: true } }) : null;
+        if (sale) await this.assertMarketplaceInvoice(tx, ctx.tenantId!, sale);
         const fresh = await this.evaluate(tx, ctx, id); // última checagem antes de consumir numeração
         if (fresh.blocking) throw new ConflictException({ message: 'O documento deixou de estar apto para transmissão.', issues: fresh.issues });
       }
@@ -385,7 +389,7 @@ export class FiscalOutgoingService implements OnModuleInit {
         const items = await tx.fiscalDocumentItem.findMany({ where: { documentId: id, tenantId: ctx.tenantId! }, orderBy: { line: 'asc' } });
         const full = await tx.fiscalDocument.findFirstOrThrow({ where: { id, tenantId: ctx.tenantId! }, include: { salesOrder: { include: { customer: true } } } });
         const products = await tx.product.findMany({ where: { tenantId: ctx.tenantId!, id: { in: items.map((i) => i.productId!).filter(Boolean) } } });
-        document = this.buildDocument({ ...full, items: items.map((i) => ({ ...i, product: products.find((p) => p.id === i.productId) ?? null })) }, est, full.salesOrder!.customer, model, env);
+        document = this.buildDocument({ ...full, items: items.map((i) => ({ ...i, product: products.find((p) => p.id === i.productId) ?? null })) }, est, full.salesOrder!.customer, model, env, await this.intermediaryOf(tx, ctx.tenantId!, full.salesOrder));
       }
       return { accessKey: accessKey ?? '', environment: env, pc, document, numbering };
     });
@@ -399,12 +403,24 @@ export class FiscalOutgoingService implements OnModuleInit {
     return this.apply(ctx, id, prep.accessKey, result, prep.pc);
   }
 
+  private async assertMarketplaceInvoice(tx: Tx, tenantId: string, order: { id: string; customerId: string }) {
+    const ext = await tx.externalOrder.findFirst({ where: { tenantId, salesOrderId: order.id }, orderBy: { updatedAt: 'desc' }, select: { payload: true, orderNumber: true, marketplace: true } });
+    const shared = await tx.externalEntityMapping.findFirst({ where: { tenantId, entityType: 'BUYER', internalId: order.customerId, externalId: { startsWith: SHARED_BUYER_PREFIX } }, select: { id: true } });
+    const why = marketplaceInvoiceBlock({ payload: ext?.payload, sharedBuyer: !!shared, orderNumber: ext?.orderNumber, marketplace: ext?.marketplace });
+    if (why) throw new ConflictException(why);
+  }
+
+  private async intermediaryOf(tx: Tx, tenantId: string, order: { channel: string; externalSource: string | null } | null): Promise<Intermediary | undefined> {
+    if (order?.channel !== 'MARKETPLACE' || !order.externalSource) return undefined;
+    return (await marketplaceFiscal(tx, tenantId)).intermediaries[order.externalSource];
+  }
+
   /** Monta o documento neutro (a partir do que o motor tributário gravou nos itens) que o provedor converte para o formato dele. */
   private buildDocument(
     doc: { id: string; number?: number | null; series?: number | null; accessKey?: string | null; salesOrder: { channel: string; notes: string | null; number: number } | null; issuedAt: Date | null; totalProducts: Prisma.Decimal | null; totalFreight: Prisma.Decimal | null; totalInvoice: Prisma.Decimal | null; providerState: Prisma.JsonValue;
            items: { line: number; supplierCode: string | null; description: string; ncm: string | null; cfop: string | null; unit: string | null; quantity: Prisma.Decimal; unitValue: Prisma.Decimal; totalValue: Prisma.Decimal; declaredTax: Prisma.JsonValue; product: ({ taxOrigin: number | null; cest: string | null } & Parameters<typeof stRetainedFor>[0]) | null }[] },
     est: Prisma.EstablishmentGetPayload<{ include: { company: true } }>,
-    cust: Prisma.CustomerGetPayload<object>, model: FiscalModel, environment: FiscalEnvironment,
+    cust: Prisma.CustomerGetPayload<object>, model: FiscalModel, environment: FiscalEnvironment, intermediary?: Intermediary,
   ): OutgoingDocument {
     const channel = doc.salesOrder?.channel ?? 'DIRECT';
     const taxesOf = (i: (typeof doc.items)[number]) => ((i.declaredTax as { taxes?: Record<string, { cst?: string; csosn?: string; classCode?: string; amount?: number; base?: number; ratePct?: number }> } | null)?.taxes ?? {});
@@ -417,8 +433,8 @@ export class FiscalOutgoingService implements OnModuleInit {
     return {
       ref: doc.id, number: doc.number ?? undefined, series: doc.series ?? undefined, accessKey: doc.accessKey ?? undefined, model, environment, issuedAt: doc.issuedAt ?? new Date(),
       // NFC-e: "entrega a domicílio" (a SEFAZ exige o endereço do cliente no XML) só quando o cliente tem endereço cadastrado; consumidor sem endereço = venda presencial.
-      presence: model === '65' ? (channel === 'STORE' || !(cust.street && cust.city && cust.state) ? 'COUNTER' : 'DELIVERY') : channel === 'STORE' ? 'COUNTER' : channel === 'WEB' ? 'INTERNET' : channel === 'PHONE' ? 'PHONE' : 'OTHER',
-      marketplace: channel === 'MARKETPLACE',
+      presence: model === '65' ? (channel === 'STORE' || !(cust.street && cust.city && cust.state) ? 'COUNTER' : 'DELIVERY') : channel === 'STORE' ? 'COUNTER' : channel === 'WEB' || channel === 'MARKETPLACE' ? 'INTERNET' : channel === 'PHONE' ? 'PHONE' : 'OTHER',
+      marketplace: channel === 'MARKETPLACE', intermediary,
       destination: est.state && cust.state && est.state !== cust.state.toUpperCase() ? 2 : 1,
       finalConsumer: cust.kind === 'PF' || model === '65' || !contributorIe(cust.stateRegistration),
       emitter: { cnpj: onlyDigits(est.cnpj ?? ''), name: est.company.legalName, tradeName: est.company.tradeName, street: est.street ?? '', number: est.number ?? 'SN', district: est.district ?? '', city: est.city ?? '', cMun: est.ibgeCode ?? this.ibge.lookup(est.city, est.state), uf: est.state ?? '', zip: onlyDigits(est.zipCode ?? ''), ie: est.stateRegistration ?? '', regime: regime as 1 | 3 | 4, cnae: est.cnae ? onlyDigits(est.cnae) : null },

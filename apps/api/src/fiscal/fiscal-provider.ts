@@ -90,6 +90,8 @@ export interface OutgoingDocument {
   issuedAt: Date;
   presence: 'COUNTER' | 'DELIVERY' | 'INTERNET' | 'PHONE' | 'OTHER';
   marketplace?: boolean;
+  /** Plataforma que intermediou a venda; ausente quando a empresa ainda não informou os dados dela. */
+  intermediary?: { cnpj: string; sellerId: string };
   destination: 1 | 2 | 3; // 1 interna · 2 interestadual · 3 exterior
   finalConsumer: boolean;
   emitter: { cnpj: string; name: string; tradeName: string | null; street: string; number: string; district: string; city: string; cMun: string | null; uf: string; zip: string; ie: string; regime: 1 | 3 | 4; cnae: string | null };

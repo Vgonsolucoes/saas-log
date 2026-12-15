@@ -17,7 +17,7 @@ export function marketplaceInvoiceBlock(p: { payload?: unknown; sharedBuyer: boo
   }
   if (p.sharedBuyer) {
     return `O comprador deste pedido${p.orderNumber ? ` (${p.orderNumber})` : ''} não é informado pelo canal: a venda está no cadastro geral da loja, sem CPF nem endereço. `
-      + 'Emita a NF-e na LOJEXA (ela tem os dados do comprador); o número e a chave aparecem aqui na próxima leitura do pedido. '
+      + 'Importe o comprador em Marketplaces → Notas fiscais (planilha com pedido, CPF e endereço) ou emita a NF-e na LOJEXA. '
       + 'Não preencha CPF ou endereço no cadastro geral da loja: ele é usado em todas as vendas dela.';
   }
   return null;

@@ -41,6 +41,15 @@ describe('Focus NFe: payload fiscal', () => {
     });
   });
 
+  it('venda de marketplace: exige e envia a plataforma que intermediou', () => {
+    const codes = (d: OutgoingDocument) => new FocusNfeProvider().validate(d).map((i) => i.code);
+    expect(codes(document({ marketplace: true }))).toContain('FOCUS_INTERMEDIARY');
+    const doc = document({ marketplace: true, intermediary: { cnpj: '04252011000110', sellerId: 'loja-123' } });
+    expect(codes(doc)).not.toContain('FOCUS_INTERMEDIARY');
+    expect(buildFocusPayload(doc)).toMatchObject({ presenca_comprador: 2, indicador_intermediario: 1, cnpj_intermediario: '04252011000110', id_intermediario: 'loja-123' });
+    expect(buildFocusPayload(document())).not.toHaveProperty('indicador_intermediario');
+  });
+
   it('bloqueia tributo desconhecido para nunca transmitir nota incompleta', () => {
     const doc = document();
     doc.items[0].taxes!.OUTRO = { base: 100, ratePct: 1, amount: 1 };

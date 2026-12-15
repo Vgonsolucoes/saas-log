@@ -6,7 +6,7 @@ import { AuthContext, systemContext } from '../common/auth';
 import { PrismaService } from '../prisma/prisma.service';
 import { SalesService } from '../sales/sales.service';
 import { ExternalOrder } from './connector';
-import { lineFactor, marketplaceLabel } from './marketplace';
+import { lineFactor, marketplaceLabel, ORDER_BUYER, orderBuyerKey } from './marketplace';
 
 type Tx = Prisma.TransactionClient;
 
@@ -192,7 +192,9 @@ export class OrderImportService {
       const cur = merged.get(product.id);
       if (d) {
         // Anúncio de pacote: 1 vendido = N unidades do produto. O mesmo produto em duas linhas (ex.: um de brinde) vira uma só, pelo preço médio.
-        const factor = await lineFactor(tx, connectionId, source, it);
+        // Anúncio associado direto no ERP guarda aqui o tamanho do pacote; ligado no hub, quem sabe é o hub.
+        const own = Number((map?.metadata as { quantityFactor?: number } | null)?.quantityFactor);
+        const factor = map?.internalId && Number.isInteger(own) && own > 0 ? own : await lineFactor(tx, connectionId, source, it);
         const quantity = it.quantity * factor;
         const cents = Math.round(it.unitPrice * 100) * it.quantity + (cur ? Math.round(cur.unitPrice * 100 * cur.quantity) : 0);
         const total = quantity + (cur?.quantity ?? 0);
@@ -208,7 +210,9 @@ export class OrderImportService {
     }
     if (!order.buyer?.id) { await save('NEEDS_ATTENTION', { reason: 'Pedido sem identificação do comprador.' }); return 'needsAttention'; }
 
-    const customerId = await this.customerFor(tx, tenantId, connectionId, conn.provider, order.buyer, d ? source : undefined);
+    // comprador importado por planilha antes de a venda entrar
+    const known = await tx.externalEntityMapping.findFirst({ where: { tenantId, entityType: ORDER_BUYER, externalId: orderBuyerKey(source, ref), internalId: { not: null } }, select: { internalId: true } });
+    const customerId = known?.internalId ?? await this.customerFor(tx, tenantId, connectionId, conn.provider, order.buyer, d ? source : undefined);
     const created = await this.sales.createFromExternal(tx, ctx, {
       customerId, warehouseId: conn.warehouseId, source, ref,
       notes: d ? `Pedido ${ref} de ${marketplaceLabel(source)}${d.storeName ? ` (${d.storeName})` : ''}, importado por ${conn.label}` : `Pedido ${order.externalId} importado de ${conn.label}`, items: [...merged.values()],

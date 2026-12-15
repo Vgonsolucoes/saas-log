@@ -42,6 +42,13 @@ describe('XML da NF-e contra o XSD do pacote (validação estrutural real)', () 
     expect(buildNfeXml(base({ returnOf: [chave()] }))).not.toContain('<indIntermed>');
   });
 
+  it('venda de marketplace leva o intermediador (CNPJ da plataforma e cadastro do vendedor) e segue válida no XSD', async () => {
+    const xml = buildNfeXml(base({ indPres: 2, intermediary: { cnpj: '04.252.011/0001-10', sellerId: 'loja & cia' } }));
+    expect(xml).toContain('<indPres>2</indPres><indIntermed>1</indIntermed>');
+    expect(xml).toContain('</pag><infIntermed><CNPJ>04252011000110</CNPJ><idCadIntTran>loja &amp; cia</idCadIntTran></infIntermed><infAdic>');
+    expect((await validateAgainst('nfe_v4.00.xsd', xml)).errors.filter((e) => !/Signature/.test(e.message))).toEqual([]);
+  });
+
   it('Simples Nacional (CSOSN 102, PIS/COFINS 49) é válido', async () => {
     const xml = buildNfeXml(base());
     const r = await validateAgainst('nfe_v4.00.xsd', xml.replace('</infNFe></NFe>', '</infNFe></NFe>'));
